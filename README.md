@@ -1,0 +1,126 @@
+# PTA
+
+**packTexture Algorithm**: lossless recompression of **GPU block-compressed
+texture** files (BC7 first), in FreePascal, with a little x86-64 assembly; no
+libraries.
+
+| Component | Status |
+|---|---|
+| CI | not run yet |
+| Latest release | none yet (in development) |
+
+    pta a tex.dds     # -> tex.pta, 61% to 84% smaller on the sets below
+    pta x tex.pta     # -> tex.dds, the same file byte for byte
+
+The original comes back byte for byte, or nothing is written: compressing
+decompresses and compares before writing, extracting checks the size and the
+BLAKE3-128.
+
+The formats may change until they freeze ([doc/STABILITY.md](doc/STABILITY.md)).
+
+PTA belongs to a family of recompressors that share that rule: the original
+comes back byte for byte, and nothing is written unless it verified.
+
+| Sibling | Formats | Successor of |
+|---|---|---|
+| [PJA](https://github.com/YadeWira/PJA) | JPEG, JPEG-LS and JPEG 2000 | [packJPG](https://github.com/YadeWira/packJPG) |
+| [PMPA](https://github.com/YadeWira/PMPA) | MPEG audio (MP1, MP2, MP3) | [packMP3](https://github.com/YadeWira/packMP3), [packMP2](https://github.com/YadeWira/packMP2) |
+| [PRA](https://github.com/YadeWira/PRA) | raster images (PNM, BMP, TIFF, PSD, HDR, ...) | [packPNM](https://github.com/packjpg/packPNM) |
+| [PPA](https://github.com/YadeWira/PPA) | the PNG family (PNG, APNG, MNG, JNG) | [packPNG](https://github.com/YadeWira/packPNG) |
+| [PAIA](https://github.com/YadeWira/PAIA) | animated images (GIF, WebP, FLI/FLC, ANI, ...) | (new) |
+| [POA](https://github.com/YadeWira/POA) | Ogg (Vorbis, Opus, FLAC, Speex, Theora) | (new) |
+| [PDA](https://github.com/YadeWira/PDA) | documents (PDF, Office, OpenDocument, EPUB, CHM, ...) | (new) |
+| [PZA](https://github.com/YadeWira/PZA) | deflate streams: zip, gzip, zlib | packZIP |
+| [PEA](https://github.com/YadeWira/PEA) | executables (PE, ELF, Mach-O), UPX-packed or not | (new) |
+| **PTA** | GPU block-compressed textures (BC7) | (new) |
+
+| Cousin | What it does | Why a cousin |
+|---|---|---|
+| [PLZO](https://github.com/YadeWira/plzo) | LZO: a compressor (LZO1X) and a recompressor of LZO streams (lzop, kernels and initramfs, squashfs, ...) | a clean-room LZO, byte for byte with LZO 2.10; not a pack* successor |
+
+## What it handles
+
+- DDS with a DX10 header and BC7 blocks: 2D, arrays, cube maps, mip chains.
+- KTX 1 and KTX 2 (no supercompression) with BC7 blocks, the same shapes.
+- Headerless BC7 block data, when its geometry is given (`--raw`, `--index`).
+
+Anything else (BC1 to BC3 for now) is stored as it is, and `pta a` says why.
+
+## Install
+
+There is no release yet: build from source (below). Tested on Linux x86-64
+and Windows 10 x64. macOS support is theoretical: never built or run there.
+
+    pta a *.dds --output-dir=packed
+    pta a --raw=1024x1024,11 texture.bc7
+    pta x packed/*.pta --output-dir=back
+
+All commands and switches: [doc/CLI.md](doc/CLI.md).
+
+## Against other compressors
+
+Each compressor's whole output against its input, one file at a time, PTA
+0.0.1 (development), December 2026.
+
+| Set (BC7) | Input | PTA | zpaq -m5 | xz -9e | 7-Zip -mx9 | zstd -19 |
+|---|---|---|---|---|---|---|
+| game A, 12 textures, headerless | 44,040,512 | **8,775,996** | 13,155,511 | 14,915,808 | 14,921,305 | 16,193,311 |
+| game A, 33 other textures, headerless | 44,037,984 | **7,251,409** | 11,560,712 | 13,272,172 | 13,280,026 | 14,830,542 |
+| 12 CC0 DDS files | 20,973,520 | **8,206,335** | 10,575,137 | 11,506,104 | 11,511,546 | 12,015,451 |
+
+PTA's output was 22% to 37% smaller than zpaq -m5's. The model was tuned on
+the first set; the other two were not used for tuning.
+
+PTA is slow: on the first set, about 0.34 MB/s per thread to extract and 0.17
+MB/s to compress (which decodes again to verify), with one thread per texture
+(4 threads: 68 s to compress, 35 s to extract; Xeon E5-2697A v4, shared, load
+about 26). The speed of the others was not compared.
+
+## Safe by design
+
+| What | PTA |
+|---|---|
+| Result checked before it is written | yes, decoded and compared (unless `--no-verify`) |
+| Size and hash checked on extracting | yes, BLAKE3-128 of the original |
+| Existing files | never replaced without `-f`; an input never |
+| Writing | a temporary, flushed, then renamed |
+| Damaged `.pta` files | 3,000 random mutants: each exit 0 or 1 |
+| Out of memory | exit 1 with a message; `PTA_E_MEMORY` in the library |
+
+It does not repair damaged files, and it does not authenticate them. Disk
+full and power loss were not tested.
+
+## Against archivers
+
+Not measured yet.
+
+## In 7-Zip and zpaq-std
+
+No plugins yet. For programs there is a C library, `pta.so` / `pta.dll`
+([doc/LIBRARY.md](doc/LIBRARY.md)).
+
+## Reporting a bug
+
+`pta report FILE -o report.txt` writes the versions, the system and the
+file's size, hash and texture geometry, with a link to open an issue. It holds
+no texture data, file names or metadata.
+
+## More
+
+[doc/CODEC.md](doc/CODEC.md) (the model), [doc/FORMAT.md](doc/FORMAT.md) (the
+`.pta` container), [doc/STABILITY.md](doc/STABILITY.md).
+
+## Building
+
+FreePascal 3.2.2 (a C compiler only for the library's test):
+
+    ./build.sh                       # build/pta and build/tests
+    build/tests/test_model && build/tests/test_format && build/tests/test_wrap
+    build/tests/test_blake3 pas/tests/kat.txt
+    PTA=build/pta pas/tests/cli.sh
+    sh pas/lib/build.sh build/lib    # pta.so
+    FPC="fpc -Twin64 -Px86_64" sh pas/lib/build.sh build/win64    # pta.dll, from Linux
+
+## License
+
+MIT; see [LICENSE](LICENSE) and [NOTICE](NOTICE).

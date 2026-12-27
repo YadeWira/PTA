@@ -1,0 +1,81 @@
+# The `pta` command
+
+It follows the family's CLI (the same commands, switches, output rules and
+exit codes).
+
+```
+pta a [options] FILE...     compress:  tex.dds / .ktx / .ktx2 -> tex.pta
+pta x [options] FILE...     extract:   tex.pta -> tex.dds (the original's extension)
+pta list FILE...            textures, original and stored size, hash
+pta t FILE...               extract and verify in memory, write nothing
+pta info FILE... [--estimate]  structure, and what PTA does with it
+pta report [FILE]           a bug report and a link to open an issue
+pta bench [FILE...]         time a, a --no-verify and x; with no FILE, on the samples inside the binary
+pta selftest                synthetic samples inside the binary
+pta --version, -V           the build and the system
+```
+
+| switch | what it does |
+|---|---|
+| `--raw=WxH[,mips]` | `a`, `info`, `report`, `bench`: each input is one headerless BC7 texture of that geometry (mips: 1) |
+| `--index=FILE.csv` | the same commands, one input: a header line, then `width,height,mips,offset,name` rows; BC7, contiguous from 0, covering the file. Names are not stored |
+| `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
+| `--output-dir=DIR` | output directory |
+| `-f`, `--force` | replace an existing output, only with something that verified; never an input |
+| `-th N`, `--threads=N` | threads (default: the processors, up to 8): files first, the largest first, then a file's textures. The bytes written do not depend on N |
+| `--max-output=SIZE` | `x`, `t`, `info`: refuse a declared original above SIZE (`256M`; `K`/`M`/`G`; `0` = no limit) |
+| `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` |
+| `--no-verify` | `a`: do not decompress the `.pta` to check it before writing |
+| `--no-sync` | do not wait for each output to reach the disk |
+| `--clean-temps` | delete the temporaries an interrupted run left |
+| `-n`, `--dry-run` | `a`, `x`: do everything but write |
+| `-q`, `--quiet` | only errors |
+| `--stats` | `a`, `x`, `t`: where each file's time went |
+| `--json` | `a`, `x`, `t`, `info`, `list`: a JSON object per file, then a summary |
+| `-r N` | `bench`: runs of each, the best counts (3) |
+| `--estimate` | `info`: code each input (without the check) to give the `.pta`'s size |
+| `--with-file` | `report`: copy FILE beside the report, to attach if you wish |
+| `--cpu=PATH` | `plain` or `sse2` (x86-64, the default there). The bytes written are the same; `selftest` without it runs every path this processor has |
+| `--` | the rest are files |
+
+A switch given to a command it is not for is a usage error (exit 2).
+
+## info and report
+
+`info` reads headers only for an input it would code (`takes it (not
+estimated: ...)`); `--estimate` codes it, which takes about as long as `a
+--no-verify`. A `.pta` given to `info` is extracted and checked. `report`
+codes the file with `a`'s check, or extracts a `.pta`, only up to 64 MB of
+original; above that it gives the structure alone.
+
+## Limits and memory
+
+The largest original is 2047 MiB. Running out of memory is a message and
+exit 1; with little memory fewer threads are used.
+
+## Inputs
+
+Detection is by content, never by name. DDS (DX10 header, BC7), KTX 1 and
+KTX 2 (BC7) are taken; anything else is stored as it is, and `a` says why.
+Without `--raw` or `--index` a headerless file is stored. With them, a size
+that does not match the geometry is an error, and nothing is written. `x`
+gives back the file as it was.
+
+## Output names
+
+`a`: the input's name with its extension replaced by `.pta`. `x`: the
+`.pta`'s name without `.pta`, with the original's extension (kept in the
+`.pta`). Nothing is written over an existing file without `-f`, and an input
+is never written over.
+
+## Exit status
+
+0 all went through; 1 a file failed; 2 usage error; 3 a bug in PTA (`bench`
+included). A signal
+ends the process as that signal would, after deleting the temporaries.
+
+## Writing
+
+Each output is written to a temporary in the same folder, flushed to the
+disk, then given its name without replacing anything (unless `-f`), and the
+folder flushed.

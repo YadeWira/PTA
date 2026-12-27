@@ -1,0 +1,11 @@
+credenciales.md
+handoff*.md
+build/
+*.o
+*.ppu
+*.pta
+*.bc7
+*.dds
+*.ktx
+*.ktx2
+!pas/tests/vectors/*.bc7

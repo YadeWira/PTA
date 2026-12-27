@@ -1,0 +1,119 @@
+# pta1: the BC7 codec
+
+`pas/ptamodel.pas` (with `pas/ptamtab.inc`) is the normative text; this file
+explains it. Coder and decoder are one code path. Integers only, no library
+calls, no 64-bit division. Nothing in the stream depends on the build, the
+CPU, the code path or the number of threads. The codec is not frozen
+([STABILITY.md](STABILITY.md)).
+
+The structure follows a prototype by a team member ("b7": context mixing over
+the pixels decoded so far and the previous mip level), redone in integers and
+reduced. The model was first written in C; the Pascal unit writes the same
+bytes on the synthetic vectors (`pas/tests/vectors`, checked by
+`pas/tests/test_model.pas`).
+
+## Interface
+
+    PtamDataSize(w, h, mips)     bytes of all levels (level 0 first, blocks in row order)
+    PtamWorkspace(w, h, mips)    bytes the caller allocates (8-byte aligned)
+    PtamEncode(...)              PTAM_OK | PTAM_NOT_SMALLER (more than cap) | PTAM_INTERNAL
+    PtamDecode(...)              PTAM_OK | PTAM_DATA
+
+The caller (`ptablock`) validates the geometry (dimensions 1 to 65536, mips
+from 1 to the 1x1 level). The stream has no header and no checksum. Reading
+past its end gives zeros. Damaged input ends after the fixed number of
+blocks; only an impossible mode value (9 to 15) is reported, the container's
+hash catches the rest.
+
+## Coder
+
+32-bit carryless binary arithmetic coder (`x1`,`x2`), probability of a 1 in 16 bits:
+`mid = x1 + ((x2-x1) * p >> 16)`; 1 takes `[x1,mid]`. Bytes leave while `x1` and `x2` share the top byte.
+The encoder ends with the 4 bytes of `x1`. Probability is clamped to 24..65512.
+
+## Modelled bit (`CodeBit`)
+
+- 12 hashed contexts. Each selects a *bucket* in its own region of `2^tlog` 32-bit slots
+  (`tlog = clamp(ceil(log2(blocks)) + 3, 12, 21)`); the tree node picks the slot inside it. No check bytes.
+- Slot: high 16 bits `p XOR 0x8000` (so zeroed memory is 1/2), low 16 bits use count `n` (limit 60).
+  Update `p += (target - p) * T_RATE[n] >> 16`, `T_RATE[n] = 65536/(n+0.6)`, clamp 16..65519.
+- Mixer input of a context: `stretch(p) * conf(n) >> 8` (logit in Q8; `conf = n/(n+1.5)`, 1 from n=30).
+- Then 11 direct inputs `nu[]` (logits from the pixel/endpoint predictors), and a bias 77. 24 inputs.
+- 3 mixers, each with its weight set chosen by its own selector `s0,s1,s2` (4096 sets each, weights init 7864).
+  Output `sum((w>>6) * x) >> 10`, clamped to +-3071.
+  Weight update `e = clamp(((bit<<16) - q) * lr + 2048 >> 12, +-32767)`, `w += (x*e + 2048) >> 12`,
+  clamp +-524287; `lr = 256 + 1536*64 / ((uses>>2) + 64)`.
+- Final mixer over the 3 outputs (256 sets by `sf`, init 1/3 in Q16); `fw += (d*err + 65536) >> 17`,
+  `err = (bit<<16) - p`, clamp +-131072. No APM stage (measured: it did not help).
+
+## Code paths
+
+`plain` is Pascal only. `sse2` (x86-64, the default there) has assembly
+kernels for the mixer's dot product and update, the gathering and update of
+the twelve counters, the palette distances, their square roots and the
+probability sums. Both write the same bytes. Predictors whose pixel values
+agree share one set of distances; this changes no result. The buckets of a
+field are prefetched.
+
+## Order
+
+Texture = level 0, 1, 2, ...; level = blocks in row order. Per block:
+
+1. `same as left?` (if there is a left block); if not, `same as top?` (if there is a top block that differs
+   from the left one). A hit copies block and pixels; nothing else is coded.
+2. mode, 4 bits (8 = reserved block: its 16 bytes follow as 8-bit fields and end the block).
+3. partition, rotation, index selector (when the mode has them).
+4. Endpoints: for subset, endpoint 0/1, stored channel 0..3: the value MSB first.
+5. p-bits.
+6. Indices: colour plane, then (modes 4, 5) the scalar plane; pixel 0..15; each index MSB first
+   (anchors have one bit less).
+
+`CodeField` codes the small fields: binary tree, bucket renewed every 4 levels, no direct inputs.
+Contexts of every field are the `k[]` lists in `CodeLevel`, `CodeEndpoints`, `CodeIndices`. Their ORDER
+matters: only the first 12 entries are used (`nk` shorter lists are padded with 0).
+
+## Pixels and the mipmap
+
+Decoded RGBA pixels are kept per level, block-padded (`bw*4 x bh*4`), real channel order (rotation applied).
+From level 1 on, the mip prediction of a pixel is the rounded mean of 2x2 pixels of the previous (larger) level,
+coordinates clamped to its padded size.
+
+## Endpoints
+
+Up to 11 predictions in Q4 (0..4080): border mean + previous channel's residual; near/far border value +
+residual; near/far value; left and top block endpoint; the other endpoint; the principal axis of the mip
+prediction inside the subset (`ProjectMip`, 4 integer power iterations) with and without residual; mip
+min/max; subset 0's endpoint. Each has an adaptive spread `esc[mode][end][channel][j]` (Q8). For each tree bit
+the logistic CDF around the prediction gives the probability of the upper half:
+`nu = ln(d-b+10) - ln(b-a+10)` with `a,b,d` = CDF (Q20) at the low, middle and high limit of the node.
+
+## Indices
+
+9 pixel predictors: W, N, mean(W,N), clamped gradient, (3W+2N+NW+2NE)/8, linear extrapolation (2W-WW, 2N-NN),
+mip, mip + neighbour error in the block, and an adaptive linear predictor (6 features, weights per
+[mip present][channel][x&1,y&1], step normalised by a power of two of the feature energy).
+For each: distance (sqrt, Q4) to every palette entry, then `exp(-(D - Dmin) / (0.75 * spread))` from
+`T_EXP`, spread = `se[mode][class][j]` adapted to the true distance. The direct input of a tree bit is
+`ln(mass of upper half) - ln(mass of lower half)`. `be[j]` (nearest entry per predictor) feeds the contexts.
+
+## Changing the model
+
+Do not reorder contexts, predictors or updates: any change is a different
+codec and needs a new name. Range and overflow checks are off in
+`ptamodel` alone (hashes and the arithmetic coder wrap); signed right shifts
+are `SarLongint` / `SarInt64`, never `shr`. Constants that would be folded
+and wrap (`Hsh(qm, 1)`) are passed through a variable. Test the binary built
+with release flags.
+
+## Memory
+
+`12*4*2^tlog + 80 bytes per block + 1.5 MB` for each texture being coded.
+Square texture with mips: 256: 5 MB, 1024: 59 MB, 2048: 131 MB, 4096:
+215 MB, 8192: 555 MB, 16384: 1.9 GB.
+
+## Files
+
+`pas/ptamodel.pas`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
+`pas/ptablock.pas` (what the container sees); `pas/tests/test_model.pas`;
+`pas/tests/vectors/` (input `.bc7`, expected `.pta1`, name
+`kind_WxH_mips`), synthetic, made by `tools/mkvectors.py`.

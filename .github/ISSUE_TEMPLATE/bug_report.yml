@@ -1,0 +1,49 @@
+name: Bug report
+description: Something PTA did wrong, refused, or crashed on
+title: "pta: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The quickest way to a fix is the output of `pta report FILE` (on the file
+        it happened with): PTA's build, the system and the texture's geometry,
+        and **not** the texture data, file names or folder names. It prints a
+        link that opens this form with the report filled in.
+  - type: textarea
+    id: body
+    attributes:
+      label: The output of pta report
+      description: Run `pta report FILE` (or `pta report` without a file) and paste all of it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you ran
+      description: The exact command line(s), and what it printed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: The file (if you can share it)
+      description: |
+        `pta report --with-file FILE` puts a copy beside the report; zip it to
+        attach it. Only attach what you are free to share.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: "`pta selftest` passes on this machine (if it fails, say so above)"
+          required: false

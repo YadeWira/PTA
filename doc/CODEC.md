@@ -10,17 +10,33 @@ The structure follows a prototype by a team member ("b7": context mixing over
 the pixels decoded so far and the previous mip level), redone in integers and
 reduced. The model was first written in C; the Pascal unit writes the same
 bytes on the synthetic vectors (`pas/tests/vectors`, checked by
-`pas/tests/test_model.pas`).
+`pas/tests/test_model.pas`). Those are single segments; the bytes of a split
+texture are pinned by a hash in `test_model`, from the Pascal coder.
+
+## Segments
+
+A texture is coded as one or more segments, each a stream with a model of its
+own. With `bw x bh` blocks in level 0, a stripe is `H` block rows of it, `H`
+the smallest power of two from 8 up with `H * bw >= 65536`. If `bh <= H` the
+texture is one segment. Otherwise there are `ceil(bh / H)` stripes; stripe `k`
+holds, of each level `l <= min(log2 H, mips - 1)`, block rows `k * (H >> l)`
+up to `(k + 1) * (H >> l)` (as far as the level goes), largest level first.
+The remaining levels, if any, make one more segment. Within a segment nothing
+above its first row of a level is used (no top block, no pixels above).
+Stripes are independent; the last segment reads the parent level they wrote.
+2048x2048: 4 stripes and the tail; 1024x1024 and smaller: one segment.
 
 ## Interface
 
-    PtamDataSize(w, h, mips)     bytes of all levels (level 0 first, blocks in row order)
-    PtamWorkspace(w, h, mips)    bytes the caller allocates (8-byte aligned)
-    PtamEncode(...)              PTAM_OK | PTAM_NOT_SMALLER (more than cap) | PTAM_INTERNAL
-    PtamDecode(...)              PTAM_OK | PTAM_DATA
+    PtamSegments, PtamStripes      how many segments, how many independent
+    PtamSegBytes, PtamSegWorkspace a segment's block bytes and workspace
+    PtamEncodeSeg(..., kern)       PTAM_OK | PTAM_NOT_SMALLER (more than cap) | PTAM_INTERNAL
+    PtamDecodeSeg(..., kern)       PTAM_OK | PTAM_DATA
+
+`kern` is `PTAM_PLAIN`, `PTAM_SSE2` or `PTAM_AVX2` (Code paths).
 
 The caller (`ptablock`) validates the geometry (dimensions 1 to 65536, mips
-from 1 to the 1x1 level). The stream has no header and no checksum. Reading
+from 1 to the 1x1 level). A stream has no header and no checksum. Reading
 past its end gives zeros. Damaged input ends after the fixed number of
 blocks; only an impossible mode value (9 to 15) is reported, the container's
 hash catches the rest.
@@ -34,7 +50,7 @@ The encoder ends with the 4 bytes of `x1`. Probability is clamped to 24..65512.
 ## Modelled bit (`CodeBit`)
 
 - 12 hashed contexts. Each selects a *bucket* in its own region of `2^tlog` 32-bit slots
-  (`tlog = clamp(ceil(log2(blocks)) + 3, 12, 21)`); the tree node picks the slot inside it. No check bytes.
+  (`tlog = clamp(ceil(log2(blocks of the segment)) + 3, 12, 20)`); the tree node picks the slot inside it. No check bytes.
 - Slot: high 16 bits `p XOR 0x8000` (so zeroed memory is 1/2), low 16 bits use count `n` (limit 60).
   Update `p += (target - p) * T_RATE[n] >> 16`, `T_RATE[n] = 65536/(n+0.6)`, clamp 16..65519.
 - Mixer input of a context: `stretch(p) * conf(n) >> 8` (logit in Q8; `conf = n/(n+1.5)`, 1 from n=30).
@@ -48,12 +64,15 @@ The encoder ends with the 4 bytes of `x1`. Probability is clamped to 24..65512.
 
 ## Code paths
 
-`plain` is Pascal only. `sse2` (x86-64, the default there) has assembly
-kernels for the mixer's dot product and update, the gathering and update of
-the twelve counters, the palette distances, their square roots and the
-probability sums. Both write the same bytes. Predictors whose pixel values
-agree share one set of distances; this changes no result. The buckets of a
-field are prefetched.
+All three write the same bytes. `plain` is Pascal only. `sse2` (x86-64) has
+assembly kernels for the mixer's dot product and update, the gathering and
+update of the twelve counters, the palette distances, their square roots, the
+probability sums and the two computations of direct inputs. `avx2` (the
+default on a CPU that has it, found at run time) adds AVX2 kernels for one
+modelled bit (counters, mixers), the bucket hashes and the pixel predictors.
+`--cpu=` picks one; a build with `-dPTA_NOAVX2` has no `avx2`. Predictors
+whose pixel values agree share one set of distances; this changes no result.
+The buckets of a field are prefetched.
 
 ## Order
 
@@ -107,9 +126,11 @@ with release flags.
 
 ## Memory
 
-`12*4*2^tlog + 80 bytes per block + 1.5 MB` for each texture being coded.
-Square texture with mips: 256: 5 MB, 1024: 59 MB, 2048: 131 MB, 4096:
-215 MB, 8192: 555 MB, 16384: 1.9 GB.
+For each segment being coded: `48 * 2^tlog` bytes of counters, about 1.2 MB of
+mixer and adaptive state, and O(width) of rows: two block rows of pixels of
+the level and three of its parent, painted again from the parent's blocks.
+Largest segment of a square texture with mips: 256: 4.4 MB, 512: 14 MB, 1024
+and up: 52 to 53 MB.
 
 ## Files
 

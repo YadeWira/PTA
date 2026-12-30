@@ -1,6 +1,6 @@
 { Ported from PZA's pas/pzasysinfo.pas (itself from PJA by way of PMPA and
-  POA): the version, the build and the system. PTA has no SIMD paths, so
-  `plain` is the only --cpu value. }
+  POA): the version, the build and the system. --cpu: `plain`, and on
+  x86-64 `sse2` and `avx2`. }
 unit ptasysinfo;
 
 {$I pta.inc}
@@ -12,11 +12,11 @@ interface
 uses SysUtils, ptainfo;
 
 type
-  TCpuPath = (cpPlain, cpSse2);
+  TCpuPath = (cpPlain, cpSse2, cpAvx2);
 
 const
   PTA_VERSION = '0.0.1';
-  CPU_PATH_NAMES: array[TCpuPath] of string = ('plain', 'sse2');
+  CPU_PATH_NAMES: array[TCpuPath] of string = ('plain', 'sse2', 'avx2');
   ISSUES_URL = 'https://github.com/YadeWira/PTA/issues';
 
 var
@@ -127,8 +127,14 @@ end;
 
 function CpuPathSupported(p: TCpuPath): Boolean;
 begin
-  { SSE2 is part of x86-64; no other target has a path of its own }
-  Result := (p = cpPlain) {$ifdef CPUX86_64}or (p = cpSse2){$endif};
+  { SSE2 is part of x86-64, AVX2 is asked of the processor; no other target
+    has a path of its own }
+  case p of
+    cpPlain: Result := True;
+    cpSse2: Result := {$ifdef CPUX86_64}True{$else}False{$endif};
+  else
+    Result := CpuHasAvx2;
+  end;
 end;
 
 function SupportedPaths: string;
@@ -243,4 +249,5 @@ end;
 
 initialization
   {$ifdef CPUX86_64}ChosenPath := cpSse2;{$endif}
+  if CpuHasAvx2 then ChosenPath := cpAvx2;
 end.

@@ -20,15 +20,16 @@
 
    Threads: every function may be called from several threads at once.
    `threads` (values below 1 count as 1, above 64 as 64) is the most the
-   call uses, the caller's included; the work is shared by texture, so one
-   texture runs on one thread. The bytes written do not depend on it. A
+   call uses, the caller's included; the work is shared by texture and, in
+   large textures, by segment (independent stripes of about 65536 blocks of
+   level 0: a 2048x2048 texture has four). The bytes written do not depend
+   on it. A
    thread the system refuses leaves its work to the others.
 
    Memory: besides the input and the output, each busy thread holds one
-   model: at most about 128 MB plus 128 bytes per 4x4 block of its texture.
-   pta_compress() checks its result by decoding it, which needs the same
-   again plus a copy of the data; while coding it also holds an output buffer
-   the size of the data. With little memory a call uses fewer threads.
+   model, about 50 MB for a large texture, less for a small one; the calls
+   also hold up to three copies of the data. pta_memory() says what a call
+   may take. With little memory a call uses fewer threads.
 
    PTA's formats are not frozen before 0.9.0: what a published release
    wrote is read by every later one; what a later release wrote may not
@@ -93,16 +94,35 @@ const char *PTA_CALL pta_version(void);
    an unknown format. */
 uint64_t PTA_CALL pta_data_size(const pta_texture *tex);
 
-/* One texture's blocks -> a .pta, verified by decoding it back. On PTA_OK,
+/* The most memory a call on these textures with these threads takes, the
+   caller's own buffers not counted: for pta_compress/_many (compress != 0)
+   or for pta_decompress of what they wrote (compress == 0). The models'
+   workspaces in it are exact; the buffers are an upper bound.
+
+   It is memory in use, not address space: thread stacks (1 MB each) and the
+   8 MB the library sets aside to report running out of memory are not in
+   it, so do not set a limit such as `ulimit -v` from it.
+
+   0 means there is no figure, never that nothing is needed: a null `tex`, a
+   count of 0, a bad geometry, a format not taken or an unknown level; more
+   than 65536 textures or more than 2047 MiB of block data in all (which the
+   compress functions answer with PTA_E_NOT_TAKEN, though pta_data_size()
+   still gives their size); or not enough memory to work it out. */
+uint64_t PTA_CALL pta_memory(const pta_texture *tex, size_t count, int level, int compress,
+                             int threads);
+
+/* One texture's blocks -> a .pta, verified by decoding it back. `level` is
+   the coding level, kept in the .pta: only 0 (normal) exists, others are
+   PTA_E_ARG. On PTA_OK,
    *out holds *out_size bytes (fewer than data_size). */
 int PTA_CALL pta_compress(const pta_texture *tex, const void *data, size_t data_size,
-                          void **out, size_t *out_size, int threads);
+                          void **out, size_t *out_size, int level, int threads);
 
 /* The same for `count` textures, their data one after another in that
    order. One .pta, one hash, each texture coded on its own. */
 int PTA_CALL pta_compress_many(const pta_texture *tex, size_t count,
                                const void *data, size_t data_size,
-                               void **out, size_t *out_size, int threads);
+                               void **out, size_t *out_size, int level, int threads);
 
 /* What a .pta holds, from its headers alone (nothing is decoded):
    *original_size, and *tex / *count, the textures in order (free *tex with

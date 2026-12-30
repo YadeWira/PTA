@@ -81,11 +81,11 @@ begin
 end;
 
 function DoCompress(tex: PCTexture; count: SizeUInt; data: PByte; dataSize: SizeUInt;
-                    output: PPointer; outSize: PSizeUInt; threads: LongInt): LongInt;
+                    output: PPointer; outSize: PSizeUInt; level, threads: LongInt): LongInt;
 var geoms: array of TPtaGeom; g: TPtaGeom; lay: TPtaLayout; orig, pta: TBytes; why: string;
     i: SizeUInt; total: QWord; notTaken: Boolean;
 begin
-  if (tex = nil) or (count = 0) or (data = nil) then Exit(PTA_E_ARG);
+  if (tex = nil) or (count = 0) or (data = nil) or (level <> 0) then Exit(PTA_E_ARG);
   try
     if count > MAX_TEXTURES then Exit(PTA_E_NOT_TAKEN);
     geoms := nil;
@@ -96,6 +96,7 @@ begin
       Result := Geometry(tex[i], g);
       if Result <> PTA_OK then Exit;
       if g.format <> PTA_BC7 then notTaken := True;
+      g.level := level;
       geoms[i] := g;
       total := total + PtaGeomBytes(g);
     end;
@@ -114,19 +115,62 @@ begin
 end;
 
 function pta_compress_many(tex: PCTexture; count: SizeUInt; data: PByte; dataSize: SizeUInt;
-                           output: PPointer; outSize: PSizeUInt; threads: LongInt): LongInt; cdecl;
+                           output: PPointer; outSize: PSizeUInt; level, threads: LongInt): LongInt; cdecl;
 begin
   if output <> nil then output^ := nil;
   if outSize <> nil then outSize^ := 0;
   if (output = nil) or (outSize = nil) then Exit(PTA_E_ARG);
-  if not ArmReserve then Exit(PTA_E_MEMORY);
-  Result := DoCompress(tex, count, data, dataSize, output, outSize, threads);
+  if not RoomForCall then Exit(PTA_E_MEMORY);
+  Result := DoCompress(tex, count, data, dataSize, output, outSize, level, threads);
 end;
 
 function pta_compress(tex: PCTexture; data: PByte; dataSize: SizeUInt;
-                      output: PPointer; outSize: PSizeUInt; threads: LongInt): LongInt; cdecl;
+                      output: PPointer; outSize: PSizeUInt; level, threads: LongInt): LongInt; cdecl;
 begin
-  Result := pta_compress_many(tex, 1, data, dataSize, output, outSize, threads);
+  Result := pta_compress_many(tex, 1, data, dataSize, output, outSize, level, threads);
+end;
+
+{ the most a call takes, the caller's own buffers not counted (pta.h) }
+function DoMemory(tex: PCTexture; count: SizeUInt; level, compress, threads: LongInt): QWord;
+var geoms: array of TPtaGeom; g: TPtaGeom; i: SizeUInt; data, w, buffers, fixed: QWord; items: SizeInt;
+begin
+  Result := 0;
+  if (tex = nil) or (count = 0) or (count > MAX_TEXTURES) or (level <> 0) then Exit;
+  try
+    geoms := nil;
+    SetLength(geoms, count);
+    data := 0;
+    for i := 0 to count - 1 do begin
+      if (Geometry(tex[i], g) <> PTA_OK) or (g.format <> PTA_BC7) then Exit;
+      g.level := level;
+      geoms[i] := g;
+      data := data + PtaGeomBytes(g);
+      if data > MAX_INPUT then Exit;
+    end;
+    PtaCodingMemory(geoms, Threads1to64(threads), w, buffers, items);
+    fixed := 65536 + QWord(count) * 128 + QWord(items) * 128;
+    if compress <> 0 then begin
+      { the copy of the input, the .pta, and the coded pieces or the check's
+        copy of the data; the workspaces serve both passes }
+      if buffers < data then buffers := data;
+      Result := 2 * data + buffers + w + fixed;
+    end else begin
+      { the copy of the .pta, the data twice; the workspaces are freed before
+        the second }
+      if w < data then w := data;
+      Result := 2 * data + w + fixed;
+    end;
+  except
+    on e: Exception do Result := 0;
+  end;
+end;
+
+{ apart from DoMemory, whose array would use thread variables before
+  RoomForCall (ptareserve); the other exports likewise }
+function pta_memory(tex: PCTexture; count: SizeUInt; level, compress, threads: LongInt): QWord; cdecl;
+begin
+  if not RoomForCall then Exit(0);
+  Result := DoMemory(tex, count, level, compress, threads);
 end;
 
 function InBytes(input: PByte; size: SizeUInt): TBytes;
@@ -168,7 +212,7 @@ begin
   if tex <> nil then tex^ := nil;
   if count <> nil then count^ := 0;
   if ((input = nil) and (size > 0)) or ((tex = nil) <> (count = nil)) then Exit(PTA_E_ARG);
-  if not ArmReserve then Exit(PTA_E_MEMORY);
+  if not RoomForCall then Exit(PTA_E_MEMORY);
   Result := DoList(input, size, originalSize, tex, count);
 end;
 
@@ -195,18 +239,19 @@ begin
   if output <> nil then output^ := nil;
   if outSize <> nil then outSize^ := 0;
   if (output = nil) or (outSize = nil) or ((input = nil) and (size > 0)) then Exit(PTA_E_ARG);
-  if not ArmReserve then Exit(PTA_E_MEMORY);
+  if not RoomForCall then Exit(PTA_E_MEMORY);
   Result := DoDecompress(input, size, output, outSize, maxSize, threads);
 end;
 
 procedure pta_free(p: Pointer); cdecl;
 begin
-  if p <> nil then FreeMem(p);
+  FreeOrLater(p);
 end;
 
 exports
-  pta_version, pta_data_size, pta_compress, pta_compress_many, pta_list, pta_decompress, pta_free;
+  pta_version, pta_data_size, pta_memory, pta_compress, pta_compress_many, pta_list, pta_decompress, pta_free;
 
 begin
+  InstallReserve({$ifdef windows}True{$endif});
   IsMultiThread := True;
 end.

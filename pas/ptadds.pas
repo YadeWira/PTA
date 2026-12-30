@@ -63,7 +63,7 @@ begin
     Exit(No('DDS: not BC7 (DXGI format ' + IntToStr(dxgi) + ')'));
   end;
   if (dim <> 3) or (Le32(d, 112) and CAPS2_VOLUME <> 0) then Exit(No('DDS: not a 2D texture (volume or 1D)'));
-  g.format := PTA_BC7;
+  g.format := PTA_BC7; g.level := 0;
   g.height := Le32(d, 12);
   g.width := Le32(d, 16);
   mips := Le32(d, 28);

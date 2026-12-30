@@ -49,7 +49,8 @@ Anything else (BC1 to BC3 for now) is stored as it is, and `pta a` says why.
 ## Install
 
 There is no release yet: build from source (below). Tested on Linux x86-64
-and Windows 10 x64. macOS support is theoretical: never built or run there.
+Windows 7 x64 and, emulated, Linux
+ARM64. macOS support is theoretical: never built or run there.
 
     pta a *.dds --output-dir=packed
     pta a --raw=1024x1024,11 texture.bc7
@@ -64,17 +65,19 @@ Each compressor's whole output against its input, one file at a time, PTA
 
 | Set (BC7) | Input | PTA | zpaq -m5 | xz -9e | 7-Zip -mx9 | zstd -19 |
 |---|---|---|---|---|---|---|
-| game A, 12 textures, headerless | 44,040,512 | **8,775,996** | 13,155,511 | 14,915,808 | 14,921,305 | 16,193,311 |
-| game A, 33 other textures, headerless | 44,037,984 | **7,251,409** | 11,560,712 | 13,272,172 | 13,280,026 | 14,830,542 |
-| 12 CC0 DDS files | 20,973,520 | **8,206,335** | 10,575,137 | 11,506,104 | 11,511,546 | 12,015,451 |
+| game A, 12 textures, headerless | 44,040,512 | **8,893,737** | 13,155,511 | 14,915,808 | 14,921,305 | 16,193,311 |
+| game A, 33 other textures, headerless | 44,037,984 | **7,253,509** | 11,560,712 | 13,272,172 | 13,280,026 | 14,830,542 |
+| 12 CC0 DDS files | 20,973,520 | **8,256,873** | 10,575,137 | 11,506,104 | 11,511,546 | 12,015,451 |
 
 PTA's output was 22% to 37% smaller than zpaq -m5's. The model was tuned on
 the first set; the other two were not used for tuning.
 
-PTA is slow: on the first set, about 0.34 MB/s per thread to extract and 0.17
-MB/s to compress (which decodes again to verify), with one thread per texture
-(4 threads: 68 s to compress, 35 s to extract; Xeon E5-2697A v4, shared, load
-about 26). The speed of the others was not compared.
+PTA is slow: on the first set, about 0.53 MB (10^6 bytes) per CPU second to
+extract and 0.27 to compress (which decodes again to verify). With `-th 4` it
+took 43 s to compress and 22 s to extract (Xeon E5-2697A v4, AVX2, shared,
+load 11 to 14). Threads share the textures and, in large ones, their stripes:
+one 2048x2048 texture took 8.7 s and 4.3 s with 4 threads, 34 s and 17 s with
+one. A CPU without AVX2 is slower. The speed of the others was not compared.
 
 ## Safe by design
 
@@ -84,7 +87,7 @@ about 26). The speed of the others was not compared.
 | Size and hash checked on extracting | yes, BLAKE3-128 of the original |
 | Existing files | never replaced without `-f`; an input never |
 | Writing | a temporary, flushed, then renamed |
-| Damaged `.pta` files | 3,000 random mutants: each exit 0 or 1 |
+| Damaged `.pta` files | 300 random mutants of a striped texture: each exit 0 or 1 |
 | Out of memory | exit 1 with a message; `PTA_E_MEMORY` in the library |
 
 It does not repair damaged files, and it does not authenticate them. Disk

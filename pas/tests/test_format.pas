@@ -49,7 +49,7 @@ begin
   Damage(pta, d, '40 textures');
 
   { hand-written, codec 0, with segments of the three kinds }
-  g.format := PTA_BC7; g.width := 8; g.height := 8; g.mips := 4;
+  g.format := PTA_BC7; g.level := 0; g.width := 8; g.height := 8; g.mips := 4;
   LayoutInit(lay, PTA_SRC_DDS);
   AddTexture(lay, g);
   AddTexture(lay, g);
@@ -74,6 +74,31 @@ begin
   raised := False;
   try PtaParse(hand, 10, c); except on EPtaLimit do raised := True; end;
   Check(raised, 'over --max-output');
+
+  { textures of several segments: the same bytes on every thread count
+    (RoundTrip does that) and damage refused }
+  SetLength(geoms, 2);
+  geoms[0].width := 4096; geoms[0].height := 264; geoms[0].mips := 13;
+  geoms[1].width := 1024; geoms[1].height := 1032; geoms[1].mips := 1;
+  geoms[0].format := PTA_BC7; geoms[1].format := PTA_BC7;
+  Check((PtaModelSegments(geoms[0]) = 3) and (PtaModelStripes(geoms[0]) = 2), 'segments of 4096x264');
+  Check((PtaModelSegments(geoms[1]) = 2) and (PtaModelStripes(geoms[1]) = 2), 'segments of 1024x1032');
+  d := SampleBlocks(PtaGeomBytes(geoms[0]) + PtaGeomBytes(geoms[1]), 0);
+  for i := 0 to High(d) do d[i] := 0;
+  i := 0;
+  while i < Length(d) do begin
+    d[i] := $40;
+    d[i + 9] := Byte(i div 4096);
+    Inc(i, 16);
+  end;
+  Check(WrapRaw(Length(d), geoms, lay, why), 'raw layout: ' + why);
+  RoundTrip(d, lay, 'segmented textures', pta);
+  { a few changed bytes only: Damage would decode it thousands of times }
+  for i := 1 to 12 do begin
+    hand := Copy(pta);
+    hand[Length(hand) * i div 13] := hand[Length(hand) * i div 13] xor $55;
+    Check(Survives(hand, d), 'segmented textures: damage ' + IntToStr(i));
+  end;
 
   { an exception inside the decoder is a bug, not damaged data }
   PtaTestDecodeBug := True;

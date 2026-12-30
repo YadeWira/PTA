@@ -41,12 +41,17 @@ type
   TJoinThread = class(TThread)
   private
     doneEvent, startedEvent, gateEvent: PRTLEvent;
+    room: Pointer;           { for the thread to start (ptareserve: Windows) }
   protected
     procedure DoTerminate; override;
     procedure Execute; override;
     { the thread's work }
     procedure Run; virtual; abstract;
   public
+    { EThread when there is no memory for a thread (ptareserve): here, before
+      there is an object, since FreePascal 3.2.2's TThread.Destroy breaks
+      every later thread if TThread.Create did not run }
+    class function NewInstance: TObject; override;
     constructor Create;
     destructor Destroy; override;
     { starts the thread and returns once it is running (it then waits) }
@@ -67,7 +72,7 @@ function RoomForThread: Boolean;
 
 implementation
 
-uses SysUtils
+uses SysUtils, ptareserve
   {$ifdef unix}, BaseUnix{$endif}
   {$ifdef linux}, dynlibs{$endif}
   {$ifdef windows}, Windows{$endif};
@@ -115,6 +120,19 @@ begin
   Result := Room(THREAD_STACK + MEM_MARGIN);
 end;
 
+class function TJoinThread.NewInstance: TObject;
+var held: Pointer;
+begin
+  if not HoldRoom(held) then raise EThread.Create('no memory for a thread');
+  try
+    Result := inherited NewInstance;
+  except
+    if held <> nil then ThreadStarting(held);
+    raise;
+  end;
+  TJoinThread(Result).room := held;
+end;
+
 constructor TJoinThread.Create;
 begin
   { before the thread exists: started at once, it may end before the
@@ -122,11 +140,19 @@ begin
   doneEvent := RTLEventCreate;
   startedEvent := RTLEventCreate;
   gateEvent := RTLEventCreate;
-  inherited Create(True, THREAD_STACK);
+  OurThread(True);
+  try
+    inherited Create(True, THREAD_STACK);
+  finally
+    OurThread(False);
+  end;
+  ThreadBegun;
 end;
 
 destructor TJoinThread.Destroy;
 begin
+  { one never launched, or not created }
+  if room <> nil then ThreadStarting(room);
   inherited Destroy;
   if doneEvent <> nil then RTLEventDestroy(doneEvent);
   if startedEvent <> nil then RTLEventDestroy(startedEvent);
@@ -143,7 +169,9 @@ end;
 
 procedure TJoinThread.Launch;
 begin
+  ThreadStarting(room);
   Start;
+  ThreadStarted;
   RTLEventWaitFor(startedEvent);
 end;
 

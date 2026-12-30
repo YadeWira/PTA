@@ -1,5 +1,5 @@
-{ From PJA (pas/ptaheap.pas), under another name. Changed for PTA: running
-  out of memory is run-time error 203, not a nil result (Fail).
+{ From PJA (pas/ptaheap.pas), under another name. Running out of memory
+  is a nil result, which ptareserve takes (Fail).
 
   The libraries' memory on Windows: the process heap (HeapAlloc) in place
   of FreePascal's own heap. First in a library's uses, so that it is in
@@ -66,19 +66,14 @@ begin
   Result := PHeader(p - HEAD_BYTES)^.mark = OURS;
 end;
 
-{ the runtime's own entry for its errors: it goes through ErrorProc, which
-  SysUtils turns into the exception (RunError only halts) }
-procedure HandleError(errNo: LongInt); external name 'FPC_HANDLEERROR';
-
-{ No memory: run-time error 203, which SysUtils makes EOutOfMemory and the
-  libraries' exports catch (ptareserve gives back memory first, so that it
-  can be raised). Never nil: the runtime does not look at what these return,
-  and writes through it (an access violation), or after a failed resize
-  takes the old block for the new one (a damaged heap). }
+{ no memory: nil, which ptareserve (InstallReserve(True), over this manager)
+  makes a block of its own or EOutOfMemory. Not for the runtime as it is:
+  that does not look at a nil, and writes through it, or past the end of a
+  block that did not grow. And not a runtime error from here: that needs
+  memory for its exception, fails again and ends the host }
 function Fail: Pointer;
 begin
   Result := nil;
-  HandleError(203);
 end;
 
 function Take(size: PtrUInt; flags: LongWord): Pointer;
@@ -138,6 +133,7 @@ begin
     p := Pointer(h) + HEAD_BYTES;
   end else begin
     q := HGetMem(size);
+    if q = nil then Exit(nil);
     n := old.MemSize(p);
     if n > size then n := size;
     Move(p^, q^, n);

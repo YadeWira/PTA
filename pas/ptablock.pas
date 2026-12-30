@@ -22,6 +22,7 @@ type
     format: Byte;              { PTA_BCn }
     width, height: LongWord;   { pixels }
     mips: Byte;
+    level: Byte;               { coding level: only 0 (normal) exists }
   end;
 
   TPtaModelStatus = (msOK,
@@ -39,8 +40,23 @@ function PtaLevelBytes(const g: TPtaGeom; level: Integer): QWord;
 function PtaGeomBytes(const g: TPtaGeom): QWord;
 { the codec `a` uses for a format; PTA_CODEC_STORED if none }
 function PtaModelCodec(format: Byte): Byte;
-{ peak bytes one encode or decode of g allocates, src and dst not counted }
+{ A coded texture is made of PtaModelSegments(g) streams (doc/CODEC.md):
+  segments 0 .. PtaModelStripes(g) - 1 may be coded or decoded in any order
+  and at once; a later one only after all of those. With one segment the
+  coded bytes are its stream; with more, a u32 length each (little endian)
+  and then the streams. }
+function PtaModelSegments(const g: TPtaGeom): Integer;
+function PtaModelStripes(const g: TPtaGeom): Integer;
+{ the block bytes of a segment, and the workspace it takes }
+function PtaModelSegBytes(const g: TPtaGeom; seg: Integer): QWord;
+function PtaModelSegMemory(const g: TPtaGeom; seg: Integer): QWord;
+{ peak bytes one encode or decode of g on one thread allocates, src and dst
+  not counted (the largest segment's workspace) }
 function PtaModelMemory(const g: TPtaGeom): QWord;
+{ the stream lengths of a coded texture, and where each begins; False when
+  the lengths do not add up to codedLen }
+function PtaSegSplit(const g: TPtaGeom; coded: PByte; codedLen: SizeUInt;
+  var at, len: array of SizeInt): Boolean;
 
 { src: PtaGeomBytes(g) bytes, level 0 first, blocks in row order. dstLen is
   valid only with msOK and is at most dstCap. }
@@ -50,13 +66,14 @@ function PtaModelEncode(const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
 function PtaModelDecode(codec: Byte; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
 
-{ The same with a workspace the caller took (PtaWorkspaceNew of at least
-  PtaModelMemory(g) bytes), so that no memory is asked for while coding. }
+{ One segment, with a workspace the caller took (PtaWorkspaceNew of at least
+  PtaModelSegMemory(g, seg) bytes), so that no memory is asked for while
+  coding. src and dst of the blocks: the whole texture. }
 function PtaWorkspaceNew(size: QWord): Pointer;     { nil when not to be had }
-function PtaModelEncodeIn(ws: Pointer; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
+function PtaModelEncodeSegIn(ws: Pointer; const g: TPtaGeom; seg: Integer; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstCap: SizeUInt; out dstLen: SizeUInt): TPtaModelStatus;
-function PtaModelDecodeIn(ws: Pointer; codec: Byte; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
-  dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
+function PtaModelDecodeSegIn(ws: Pointer; codec: Byte; const g: TPtaGeom; seg: Integer; src: PByte;
+  srcLen: SizeUInt; dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
 
 var
   { for the tests: decoding fails as a bug in the coder would }
@@ -77,7 +94,7 @@ begin
     side := side shr 1;
     Inc(levels);
   end;
-  Result := (g.mips >= 1) and (g.mips <= levels);
+  Result := (g.mips >= 1) and (g.mips <= levels) and (g.level = 0);
 end;
 
 function PtaLevelBytes(const g: TPtaGeom; level: Integer): QWord;
@@ -103,10 +120,63 @@ begin
   if format = PTA_BC7 then Result := PTA_CODEC_PTA1 else Result := PTA_CODEC_STORED;
 end;
 
+function Coded(const g: TPtaGeom): Boolean;
+begin
+  Result := PtaGeomValid(g) and (g.format = PTA_BC7);
+end;
+
+function PtaModelSegments(const g: TPtaGeom): Integer;
+begin
+  if Coded(g) then Result := PtamSegments(g.width, g.height, g.mips) else Result := 1;
+end;
+
+function PtaModelStripes(const g: TPtaGeom): Integer;
+begin
+  if Coded(g) then Result := PtamStripes(g.width, g.height, g.mips) else Result := 1;
+end;
+
+function PtaModelSegBytes(const g: TPtaGeom; seg: Integer): QWord;
+begin
+  if Coded(g) then Result := PtamSegBytes(g.width, g.height, g.mips, seg) else Result := PtaGeomBytes(g);
+end;
+
+function PtaModelSegMemory(const g: TPtaGeom; seg: Integer): QWord;
+begin
+  if Coded(g) then Result := PtamSegWorkspace(g.width, g.height, g.mips, seg) else Result := 0;
+end;
+
 function PtaModelMemory(const g: TPtaGeom): QWord;
+var i: Integer; m: QWord;
 begin
   Result := 0;
-  if PtaGeomValid(g) and (g.format = PTA_BC7) then Result := PtamWorkspace(g.width, g.height, g.mips);
+  for i := 0 to PtaModelSegments(g) - 1 do begin
+    m := PtaModelSegMemory(g, i);
+    if m > Result then Result := m;
+  end;
+end;
+
+function PtaSegSplit(const g: TPtaGeom; coded: PByte; codedLen: SizeUInt;
+  var at, len: array of SizeInt): Boolean;
+var i, k, n: Integer; pos: QWord; v: LongWord;
+begin
+  n := PtaModelSegments(g);
+  if (Length(at) < n) or (Length(len) < n) then Exit(False);
+  if n = 1 then begin
+    at[0] := 0;
+    len[0] := codedLen;
+    Exit(True);
+  end;
+  pos := QWord(n) * 4;
+  if pos > codedLen then Exit(False);
+  for i := 0 to n - 1 do begin
+    v := 0;
+    for k := 0 to 3 do v := v or (LongWord(coded[i * 4 + k]) shl (8 * k));
+    if QWord(v) > QWord(codedLen) - pos then Exit(False);
+    at[i] := SizeInt(pos);
+    len[i] := SizeInt(v);
+    pos := pos + v;
+  end;
+  Result := pos = codedLen;
 end;
 
 function PtaWorkspaceNew(size: QWord): Pointer;
@@ -120,21 +190,27 @@ begin
   end;
 end;
 
-function UseSimd: Boolean;
+function Kernels: LongInt;
 begin
-  Result := PTAM_HAS_SSE2 and (CurrentCpuPath <> cpPlain);
+  case CurrentCpuPath of
+    cpSse2: Result := PTAM_SSE2;
+    cpAvx2: Result := PTAM_AVX2;
+  else
+    Result := PTAM_PLAIN;
+  end;
 end;
 
-function PtaModelEncodeIn(ws: Pointer; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
+function PtaModelEncodeSegIn(ws: Pointer; const g: TPtaGeom; seg: Integer; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstCap: SizeUInt; out dstLen: SizeUInt): TPtaModelStatus;
 var n: SizeUInt; r: Integer;
 begin
   dstLen := 0;
-  if not PtaGeomValid(g) or (g.format <> PTA_BC7) then Exit(msUnsupported);
+  if not Coded(g) then Exit(msUnsupported);
   if (src = nil) or (dst = nil) or (QWord(srcLen) <> PtaGeomBytes(g)) then Exit(msInternal);
+  if (seg < 0) or (seg >= PtaModelSegments(g)) then Exit(msInternal);
   if ws = nil then Exit(msMemory);
   try
-    r := PtamEncode(g.width, g.height, g.mips, src, dst, dstCap, n, ws, UseSimd);
+    r := PtamEncodeSeg(g.width, g.height, g.mips, seg, src, dst, dstCap, n, ws, Kernels);
     case r of
       PTAM_OK: begin
         dstLen := n;
@@ -150,15 +226,16 @@ begin
   end;
 end;
 
-function PtaModelDecodeIn(ws: Pointer; codec: Byte; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
-  dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
+function PtaModelDecodeSegIn(ws: Pointer; codec: Byte; const g: TPtaGeom; seg: Integer; src: PByte;
+  srcLen: SizeUInt; dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
 begin
-  if (codec <> PTA_CODEC_PTA1) or not PtaGeomValid(g) or (g.format <> PTA_BC7) then Exit(msUnsupported);
+  if (codec <> PTA_CODEC_PTA1) or not Coded(g) then Exit(msUnsupported);
   if ((src = nil) and (srcLen > 0)) or (dst = nil) or (QWord(dstLen) <> PtaGeomBytes(g)) then Exit(msData);
+  if (seg < 0) or (seg >= PtaModelSegments(g)) then Exit(msData);
   if ws = nil then Exit(msMemory);
   try
     if PtaTestDecodeBug then raise ERangeError.Create('PtaTestDecodeBug');
-    if PtamDecode(g.width, g.height, g.mips, src, srcLen, dst, ws, UseSimd) = PTAM_OK then Result := msOK
+    if PtamDecodeSeg(g.width, g.height, g.mips, seg, src, srcLen, dst, ws, Kernels) = PTAM_OK then Result := msOK
     else Result := msData;
   except
     on EOutOfMemory do Result := msMemory;
@@ -166,24 +243,53 @@ begin
   end;
 end;
 
+{ the segments one after another }
 function PtaModelEncode(const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstCap: SizeUInt; out dstLen: SizeUInt): TPtaModelStatus;
-var ws: Pointer;
+var ws: Pointer; i, k, n: Integer; pos, got: SizeUInt;
 begin
   dstLen := 0;
-  if not PtaGeomValid(g) or (g.format <> PTA_BC7) then Exit(msUnsupported);
+  if not Coded(g) then Exit(msUnsupported);
+  n := PtaModelSegments(g);
+  pos := 0;
+  if n > 1 then pos := SizeUInt(n) * 4;
+  if pos >= dstCap then Exit(msNotSmaller);
   ws := PtaWorkspaceNew(PtaModelMemory(g));
-  Result := PtaModelEncodeIn(ws, g, src, srcLen, dst, dstCap, dstLen);
+  Result := msOK;
+  for i := 0 to n - 1 do begin
+    Result := PtaModelEncodeSegIn(ws, g, i, src, srcLen, dst + pos, dstCap - pos, got);
+    if Result <> msOK then Break;
+    if n > 1 then
+      for k := 0 to 3 do dst[i * 4 + k] := Byte(got shr (8 * k));
+    pos := pos + got;
+  end;
   if ws <> nil then FreeMem(ws);
+  if Result = msOK then dstLen := pos;
 end;
 
 function PtaModelDecode(codec: Byte; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
-var ws: Pointer;
+var ws: Pointer; i, n: Integer; at, len: array of SizeInt;
 begin
-  if (codec <> PTA_CODEC_PTA1) or not PtaGeomValid(g) or (g.format <> PTA_BC7) then Exit(msUnsupported);
-  ws := PtaWorkspaceNew(PtaModelMemory(g));
-  Result := PtaModelDecodeIn(ws, codec, g, src, srcLen, dst, dstLen);
+  if (codec <> PTA_CODEC_PTA1) or not Coded(g) then Exit(msUnsupported);
+  if ((src = nil) and (srcLen > 0)) or (dst = nil) or (QWord(dstLen) <> PtaGeomBytes(g)) then Exit(msData);
+  n := PtaModelSegments(g);
+  at := nil;
+  len := nil;
+  ws := nil;
+  try
+    SetLength(at, n);
+    SetLength(len, n);
+    if not PtaSegSplit(g, src, srcLen, at, len) then Exit(msData);
+    ws := PtaWorkspaceNew(PtaModelMemory(g));
+    Result := msOK;
+    for i := 0 to n - 1 do begin
+      Result := PtaModelDecodeSegIn(ws, codec, g, i, src + at[i], len[i], dst, dstLen);
+      if Result <> msOK then Break;
+    end;
+  except
+    on EOutOfMemory do Result := msMemory;
+  end;
   if ws <> nil then FreeMem(ws);
 end;
 

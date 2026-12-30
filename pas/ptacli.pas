@@ -233,7 +233,7 @@ begin
   Writeln('  -q, --quiet          only errors');
   Writeln('  --stats              a, x, t: where each file''s time went');
   Writeln('  --json               a, x, t, info, list: a JSON object per file, then a summary');
-  Writeln('  --cpu=PATH           the code path: plain or sse2 (x86-64); default: the best');
+  Writeln('  --cpu=PATH           the code path: plain, sse2 or avx2 (x86-64); default: the best');
   Writeln('                       the output is the same on every path');
   Writeln('  --                   the rest are files');
   Writeln;
@@ -318,7 +318,7 @@ begin
   i := 1;
   while (i < ArgCount) and (Copy(args[i], 1, 6) = '--cpu=') do begin
     if not ParseCpuPath(Copy(args[i], 7, MaxInt), cpuWanted) then
-      UsageError('--cpu: plain or sse2, not "' + Copy(args[i], 7, MaxInt) + '"');
+      UsageError('--cpu: plain, sse2 or avx2, not "' + Copy(args[i], 7, MaxInt) + '"');
     cpuGiven := True;
     Inc(i);
   end;
@@ -372,7 +372,7 @@ begin
     else if a = '--with-file' then withFile := True
     else if Copy(a, 1, 6) = '--cpu=' then begin
       if not ParseCpuPath(Copy(a, 7, MaxInt), cpuWanted) then
-        UsageError('--cpu: plain or sse2, not "' + Copy(a, 7, MaxInt) + '"');
+        UsageError('--cpu: plain, sse2 or avx2, not "' + Copy(a, 7, MaxInt) + '"');
       cpuGiven := True;
     end else if a = '-r' then begin
       v := NextValue;
@@ -1069,8 +1069,6 @@ end;
 
 procedure RunJob(k: Integer);
 begin
-  { what a failure of the job before this one used of it, set aside again }
-  ArmReserve;
   SetupStdText;
   CurJob := @jobs[k];
   jobs[k].node := TInfoNode.Create(ikObject);
@@ -1322,7 +1320,8 @@ begin
     would both go to x.pta. }
   {$ifndef MSWINDOWS} AllowDirectorySeparators := ['/']; {$endif}
   { so that running out of memory is a message and exit 1, not a silent end }
-  if not ArmReserve then begin
+  InstallReserve;
+  if not RoomForCall then begin
     Writeln(StdErr, 'pta: not enough memory');
     Halt(1);
   end;

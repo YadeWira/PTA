@@ -15,6 +15,10 @@ interface
 
 function CpuCount: Integer;
 
+{ the processor has AVX2 and the system saves its registers; False off
+  x86-64 and in a build with -dPTA_NOAVX2 (for testing the SSE2 path) }
+function CpuHasAvx2: Boolean;
+
 implementation
 
 uses Classes {$ifdef UNIX}, ctypes{$endif};
@@ -28,6 +32,44 @@ const SC_NPROCESSORS_ONLN = 84;
 { macOS and the BSDs }
 const SC_NPROCESSORS_ONLN = 58;
 {$endif}
+{$endif}
+
+{$if defined(CPUX86_64) and not defined(PTA_NOAVX2)}
+{$asmmode intel}
+function CpuHasAvx2: Boolean; assembler; nostackframe;
+asm
+  push rbx
+  xor eax, eax
+  cpuid
+  cmp eax, 7
+  jl @no
+  mov eax, 1
+  cpuid
+  and ecx, $18000000            { OSXSAVE and AVX }
+  cmp ecx, $18000000
+  jne @no
+  xor ecx, ecx
+  db $0F, $01, $D0              { xgetbv }
+  and eax, 6
+  cmp eax, 6
+  jne @no
+  mov eax, 7
+  xor ecx, ecx
+  cpuid
+  bt ebx, 5
+  jnc @no
+  mov eax, 1
+  pop rbx
+  ret
+@no:
+  xor eax, eax
+  pop rbx
+end;
+{$else}
+function CpuHasAvx2: Boolean;
+begin
+  Result := False;
+end;
 {$endif}
 
 function CpuCount: Integer;

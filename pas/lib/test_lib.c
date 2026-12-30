@@ -9,11 +9,11 @@
 #ifndef _WIN32
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 #endif
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/wait.h>
-#include <unistd.h>
 #endif
 
 static int fails, checks;
@@ -54,7 +54,7 @@ static int trip(const pta_texture *t, size_t count, const unsigned char *d, size
   size_t zn = 0, bn = 0, cnt = 0;
   uint64_t orig = 0;
   pta_texture *list = NULL;
-  int r = pta_compress_many(t, count, d, n, &z, &zn, threads);
+  int r = pta_compress_many(t, count, d, n, &z, &zn, 0, threads);
   if (r == PTA_E_NOT_TAKEN) { check(!z && !zn, "not taken returns nothing"); return 0; }
   check(r == PTA_OK && z && zn < n, "compress");
   if (r != PTA_OK) return 0;
@@ -87,7 +87,7 @@ static void *worker(void *arg) {
   for (int i = 0; i < 20; i++) {
     void *z = NULL, *back = NULL;
     size_t zn = 0, bn = 0;
-    int r = pta_compress(&t, d, n, &z, &zn, 2);
+    int r = pta_compress(&t, d, n, &z, &zn, 0, 2);
     if (r == PTA_OK) {
       if (pta_decompress(z, zn, &back, &bn, 0, 2) != PTA_OK || bn != n || memcmp(back, d, n)) *(int *)arg = 1;
     } else if (r != PTA_E_NOT_TAKEN) *(int *)arg = 1;
@@ -112,7 +112,7 @@ static void *low_call(void *p) {
     void *o = NULL;
     size_t on = 0;
     int r = a->decompress ? pta_decompress(a->z, a->zn, &o, &on, 0, 8)
-                          : pta_compress_many(a->t, a->count, a->d, a->n, &o, &on, 8);
+                          : pta_compress_many(a->t, a->count, a->d, a->n, &o, &on, 0, 8);
     if (r != PTA_OK && r != PTA_E_MEMORY) a->bad = 1;
     if (r != PTA_OK && o) a->bad = 1;
     if (r == PTA_OK && a->decompress && (on != a->n || memcmp(o, a->d, on))) a->bad = 1;
@@ -138,9 +138,9 @@ static void low_memory(void) {
             alarm(120);
             void *z = NULL, *w = NULL;
             size_t zn = 0, wn = 0;
-            if (decompress && pta_compress_many(t, TEX, d, n, &z, &zn, 1) != PTA_OK) _exit(8);
+            if (decompress && pta_compress_many(t, TEX, d, n, &z, &zn, 0, 1) != PTA_OK) _exit(8);
             if (warm) {
-              if (pta_compress(&t[0], d, pta_data_size(&t[0]), &w, &wn, 1) != PTA_OK) _exit(7);
+              if (pta_compress(&t[0], d, pta_data_size(&t[0]), &w, &wn, 0, 1) != PTA_OK) _exit(7);
               pta_free(w);
             }
             low_t a[4];
@@ -171,7 +171,7 @@ static void low_memory(void) {
               if (a[i].bad) _exit(3);
             void *o = NULL;
             size_t on = 0;
-            if (pta_compress_many(t, TEX, d, n, &o, &on, 8) != PTA_OK) _exit(4);
+            if (pta_compress_many(t, TEX, d, n, &o, &on, 0, 8) != PTA_OK) _exit(4);
             _exit(0);
           }
           int status = 0;
@@ -186,9 +186,25 @@ static void low_memory(void) {
 }
 #endif
 
-int main(void) {
+int main(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
 #ifndef _WIN32
   int sigs[] = {SIGSEGV, SIGFPE, SIGBUS, SIGILL, SIGINT, SIGTERM};
+  /* a parent may hand down ignored signals (a shell's background job ignores
+     SIGINT): start again with the defaults, so that what is seen below is
+     what loading the library did */
+  if (!getenv("PTA_TEST_SIGNALS_RESET")) {
+    for (int i = 0; i < 6; i++) signal(sigs[i], SIG_DFL);
+    setenv("PTA_TEST_SIGNALS_RESET", "1", 1);
+#ifdef __linux__
+    execv("/proc/self/exe", argv);
+#else
+    execvp(argv[0], argv);
+#endif
+    perror("test_lib: cannot start again");
+    return 1;
+  }
   for (int i = 0; i < 6; i++) {
     struct sigaction sa;
     sigaction(sigs[i], NULL, &sa);
@@ -202,17 +218,17 @@ int main(void) {
   unsigned char *d = blocks(n);
   void *z = (void *)1;
   size_t zn = 1;
-  check(pta_compress(NULL, d, n, &z, &zn, 1) == PTA_E_ARG && !z && !zn, "null texture");
-  check(pta_compress(&t, NULL, n, &z, &zn, 1) == PTA_E_ARG, "null data");
-  check(pta_compress(&t, d, n, NULL, &zn, 1) == PTA_E_ARG, "null out");
-  check(pta_compress(&t, d, n - 1, &z, &zn, 1) == PTA_E_ARG, "wrong size");
-  check(pta_compress_many(&t, 0, d, n, &z, &zn, 1) == PTA_E_ARG, "count 0");
-  bad = t; bad.width = 0; check(!pta_data_size(&bad) && pta_compress(&bad, d, n, &z, &zn, 1) == PTA_E_ARG, "width 0");
-  bad = t; bad.width = 65537; check(pta_compress(&bad, d, n, &z, &zn, 1) == PTA_E_ARG, "width 65537");
-  bad = t; bad.mips = 8; check(pta_compress(&bad, d, n, &z, &zn, 1) == PTA_E_ARG, "mips past 1x1");
-  bad = t; bad.format = 99; check(pta_compress(&bad, d, n, &z, &zn, 1) == PTA_E_NOT_TAKEN, "unknown format");
+  check(pta_compress(NULL, d, n, &z, &zn, 0, 1) == PTA_E_ARG && !z && !zn, "null texture");
+  check(pta_compress(&t, NULL, n, &z, &zn, 0, 1) == PTA_E_ARG, "null data");
+  check(pta_compress(&t, d, n, NULL, &zn, 0, 1) == PTA_E_ARG, "null out");
+  check(pta_compress(&t, d, n - 1, &z, &zn, 0, 1) == PTA_E_ARG, "wrong size");
+  check(pta_compress_many(&t, 0, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "count 0");
+  bad = t; bad.width = 0; check(!pta_data_size(&bad) && pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "width 0");
+  bad = t; bad.width = 65537; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "width 65537");
+  bad = t; bad.mips = 8; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "mips past 1x1");
+  bad = t; bad.format = 99; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "unknown format");
   bad = t; bad.format = PTA_BC1;
-  check(pta_compress(&bad, d, pta_data_size(&bad), &z, &zn, 1) == PTA_E_NOT_TAKEN, "BC1");
+  check(pta_compress(&bad, d, pta_data_size(&bad), &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "BC1");
   check(pta_decompress(d, n, &z, &zn, 0, 1) == PTA_E_DATA && !z, "not a .pta");
   check(pta_decompress(NULL, 0, &z, &zn, 0, 1) == PTA_E_DATA, "empty");
 
@@ -227,6 +243,52 @@ int main(void) {
   pta_free(z);
   stored[4] = 9;
   check(pta_decompress(stored, 32, &z, &zn, 0, 1) == PTA_E_VERSION, "newer");
+
+  check(pta_compress(&t, d, n, &z, &zn, 1, 1) == PTA_E_ARG && !z, "unknown level");
+  check(pta_memory(&t, 1, 0, 1, 1) > n && pta_memory(&t, 1, 0, 0, 1) > n, "memory");
+  check(!pta_memory(&t, 1, 1, 1, 1) && !pta_memory(&bad, 1, 0, 1, 1) && !pta_memory(NULL, 1, 0, 1, 1), "no memory figure");
+  check(!pta_memory(&t, 0, 0, 1, 1), "no memory figure: count 0");
+  {
+    /* more than PTA takes: the size is known, the memory figure is not */
+    pta_texture huge = {PTA_BC7, 65536, 65536, 1};
+    check(pta_data_size(&huge) == UINT64_C(4294967296), "data_size over 2047 MiB");
+    check(!pta_memory(&huge, 1, 0, 1, 4) && !pta_memory(&huge, 1, 0, 0, 4), "no memory figure: over 2047 MiB");
+    pta_texture *lots = malloc(65537 * sizeof *lots);
+    if (!lots) exit(1);
+    for (int i = 0; i < 65537; i++) lots[i] = (pta_texture){PTA_BC7, 4, 4, 1};
+    check(pta_memory(lots, 65536, 0, 1, 1) > 0, "memory figure: 65536 textures");
+    check(!pta_memory(lots, 65537, 0, 1, 1), "no memory figure: 65537 textures");
+    free(lots);
+  }
+
+  /* textures of several segments */
+  {
+    pta_texture split[2] = {{PTA_BC7, 4096, 264, 13}, {PTA_BC7, 1024, 1032, 1}};
+    size_t sn = pta_data_size(&split[0]) + pta_data_size(&split[1]);
+    unsigned char *sd = mixed_blocks(sn);
+    void *a = NULL, *b = NULL, *back = NULL;
+    size_t an = 0, bn = 0, kn = 0;
+    check(pta_compress_many(split, 2, sd, sn, &a, &an, 0, 1) == PTA_OK, "segments: compress");
+    check(pta_compress_many(split, 2, sd, sn, &b, &bn, 0, 7) == PTA_OK && an == bn && !memcmp(a, b, an),
+          "segments: the same bytes on 7 threads");
+    for (int th = 1; th <= 7; th += 3) {
+      check(pta_decompress(a, an, &back, &kn, 0, th) == PTA_OK && kn == sn && !memcmp(back, sd, sn),
+            "segments: decompress");
+      pta_free(back);
+    }
+    for (size_t i = 40; i < an; i += 1 + an / 12) {
+      unsigned char *q = malloc(an);
+      memcpy(q, a, an);
+      q[i] ^= 0x55;
+      int e = pta_decompress(q, an, &back, &kn, 1 << 26, 3);
+      check(e != PTA_E_INTERNAL && (e != PTA_OK || (kn == sn && !memcmp(back, sd, sn))), "segments: damaged");
+      pta_free(back);
+      free(q);
+    }
+    pta_free(a);
+    pta_free(b);
+    free(sd);
+  }
 
   int taken = trip(&t, 1, d, n, 1);
   pta_texture many[3] = {{PTA_BC7, 64, 64, 7}, {PTA_BC7, 5, 3, 1}, {PTA_BC7, 256, 256, 9}};
@@ -261,7 +323,7 @@ int main(void) {
     setrlimit(RLIMIT_AS, &lim);
     void *o = NULL;
     size_t on = 0;
-    int r = pta_compress(&big, bd, bn, &o, &on, 4);
+    int r = pta_compress(&big, bd, bn, &o, &on, 0, 4);
     _exit(r == PTA_E_MEMORY && !o ? 0 : 10 + r);
   }
   int status = 0;
@@ -269,6 +331,27 @@ int main(void) {
   check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "no memory is PTA_E_MEMORY");
   if (!WIFEXITED(status) || WEXITSTATUS(status)) printf("  child status %x\n", status);
   free(bd);
+  /* no memory even to work the figure out: 0 */
+  fflush(stdout);
+  pid = fork();
+  if (pid == 0) {
+    FILE *f = fopen("/proc/self/statm", "r");
+    unsigned long pages = 0;
+    if (!f || fscanf(f, "%lu", &pages) != 1) _exit(9);
+    fclose(f);
+    struct rlimit lim = {0, 0};
+    getrlimit(RLIMIT_AS, &lim);
+    rlim_t was = lim.rlim_cur;
+    lim.rlim_cur = pages * sysconf(_SC_PAGESIZE);
+    setrlimit(RLIMIT_AS, &lim);
+    uint64_t low = pta_memory(&big, 1, 0, 1, 4);
+    lim.rlim_cur = was;
+    setrlimit(RLIMIT_AS, &lim);
+    _exit(low ? 3 : pta_memory(&big, 1, 0, 1, 4) ? 0 : 4);
+  }
+  waitpid(pid, &status, 0);
+  check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "pta_memory with no memory is 0");
+  if (!WIFEXITED(status) || WEXITSTATUS(status)) printf("  child status %x\n", status);
   low_memory();
 #endif
   free(d);

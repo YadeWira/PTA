@@ -15,15 +15,24 @@ No function prints or installs a signal handler. Running out of memory is
 some address space is set aside so that the failure can be raised, and a
 thread is only started when there is room for it (fewer threads, same
 bytes). This was checked with memory limits on Linux x86-64 (`test_lib.c`)
-and Windows 10 x64 (a job's memory limit). What cannot be ruled out: the
+and, before the textures were cut
+into segments, Windows 10 x64 (a job's memory limit). What cannot be ruled out: the
 host's own threads taking the last memory between a check and the runtime's
 use of it.
 
 The largest original is 2047 MiB.
 
-Compressing and extracting run at the same speed (context mixing), one
-thread per texture; each busy thread holds one model ([CODEC.md](CODEC.md),
-Memory).
+Compressing and extracting run at the same speed (context mixing). Threads
+share the textures and the segments of large ones ([CODEC.md](CODEC.md)); each
+busy thread holds one model. `pta_memory(tex, count, level, compress,
+threads)` says what a call may take: the models exactly, plus `2 * data +
+max(data, coded pieces)` to compress and `2 * data + max(0, data - models)` to
+extract (`data`: the block bytes). `level` is 0; others are refused.
+
+The figure is memory in use, not address space: thread stacks and the 8 MB
+set aside are not in it, so it does not size a `ulimit -v`. A result of 0
+means there is no figure: bad arguments, more than 65536 textures or 2047 MiB
+of data, or not enough memory to work it out (`pta.h`).
 
 `pta_decompress` also opens the `.pta` files of the command and gives back
 the whole original file. The test is `pas/lib/test_lib.c`.

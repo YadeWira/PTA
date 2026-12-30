@@ -7,9 +7,16 @@ program test_model;
 
 {$I pta.inc}
 
-uses SysUtils, Classes, ptablock, ptamodel, ptasysinfo;
+uses SysUtils, Classes, ptablock, ptablake3, ptamodel, ptasysinfo;
 
 var fails, checks: Integer;
+
+const
+  { the coded form of Segmented's texture, its table of lengths included.
+    Too large a texture to keep as a file: it is made here. These bytes are
+    this coder's (the .pta1 files are the reference coder's). }
+  SPLIT_SIZE = 133233;
+  SPLIT_HASH = '86c1725e01950a7999e31ffddf184fa9';
 
 function Load(const f: string): TBytes;
 var s: TFileStream;
@@ -128,6 +135,42 @@ begin
   end;
 end;
 
+{ a texture of two stripes and a tail: the pinned bytes on every CPU path,
+  and back }
+procedure Segmented;
+var g: TPtaGeom; d, z, back: TBytes; p: TCpuPath; i: SizeInt; k: Integer; seed: LongWord; path, hex: string; h: THash16;
+begin
+  g := Default(TPtaGeom);
+  g.format := PTA_BC7;
+  g.width := 4096; g.height := 264; g.mips := 13;
+  Check((PtaModelSegments(g) = 3) and (PtaModelStripes(g) = 2), 'split: the segments');
+  d := nil;
+  SetLength(d, PtaGeomBytes(g));      { zeros, and every 7th block a mode 6 one }
+  seed := 1;
+  i := 0;
+  while i < Length(d) do begin
+    d[i] := $40;
+    for k := 1 to 15 do begin
+      seed := (seed * 75 + 74) mod 65537;
+      if (k < 8) or (i mod 448 = 0) then d[i + k] := Byte(seed shr 8) else d[i + k] := Byte(i shr 12);
+    end;
+    Inc(i, 112);
+  end;
+  for p := Low(TCpuPath) to High(TCpuPath) do begin
+    if not SetCpuPath(p) then Continue;
+    path := 'split on ' + CPU_PATH_NAMES[p];
+    Check(Encode(g, d, z) = msOK, path + ': encode');
+    h := Blake3_128(z);
+    hex := '';
+    for k := 0 to High(h) do hex := hex + LowerCase(IntToHex(h[k], 2));
+    Check((Length(z) = SPLIT_SIZE) and (hex = SPLIT_HASH), path + ': ' + IntToStr(Length(z)) + ' B, ' + hex);
+    back := nil;
+    SetLength(back, Length(d));
+    Check((PtaModelDecode(PTA_CODEC_PTA1, g, @z[0], Length(z), @back[0], Length(back)) = msOK)
+      and Same(back, d), path + ': decode');
+  end;
+end;
+
 procedure One;
 var g: TPtaGeom; d, z: TBytes;
 begin
@@ -161,6 +204,7 @@ begin
     FindClose(r);
   end;
   Check(checks > 0, 'no vectors in ' + dir);
+  Segmented;
   RandSeed := 12345;
   g := Default(TPtaGeom);
   g.format := PTA_BC7;

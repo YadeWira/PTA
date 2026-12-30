@@ -17,7 +17,8 @@ Stored: the original follows. Otherwise:
 
 1. `u32` textures (1 to 65536), `u32` segments, `u32` wrapper length.
 2. Texture table, 16 bytes each: `u8` format (1, 2, 3, 7 = BC1, BC2, BC3,
-   BC7), `u8` codec (0 stored, 1 `pta1`), `u8` mips, `u8` 0, `u32` width,
+   BC7), `u8` codec (0 stored, 1 `pta1`), `u8` mips, `u8` coding level (0; anything
+   else means "written by a newer PTA"), `u32` width,
    `u32` height, `u32` coded length.
 3. Segment table: `u8` kind, then for 0: `u32` length (the next wrapper
    bytes); 1: `u32` texture, `u8` level; 2: `u32` texture (all its levels,
@@ -25,7 +26,10 @@ Stored: the original follows. Otherwise:
    wrapper.
 4. The wrapper bytes: headers, metadata, padding and trailing bytes of the
    original, as they are.
-5. The coded textures, in table order. The file ends there.
+5. The coded textures, in table order. The file ends there. A `pta1` texture
+   of one segment is its stream; one of n segments ([CODEC.md](CODEC.md),
+   Segments) is n `u32` stream lengths, which with the 4n bytes of the table
+   add up to the coded length, and then the streams in segment order.
 
 A texture is one 2D surface with its mip chain (an array layer or cube face
 is one). The original is rebuilt by following the segments.

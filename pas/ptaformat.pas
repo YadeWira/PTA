@@ -93,6 +93,12 @@ function PtaPack(const orig: TBytes; const lay: TPtaLayout; const ext: string;
 function PtaUnpack(const p: TBytes; maxOutput: QWord; threads: Integer;
                    out c: TPtaContainer; out hashOk: Boolean): TBytes;
 
+{ for textures coded on `threads` threads: the bytes of all the workspaces
+  PtaPack and PtaUnpack take, the bytes of the coded buffers PtaPack takes,
+  and the number of work items }
+procedure PtaCodingMemory(const geoms: array of TPtaGeom; threads: Integer;
+                          out workspaces, buffers: QWord; out items: SizeInt);
+
 { whether the stored flag is set in the header of p }
 function PtaStoredBytes(const p: TBytes): Boolean;
 
@@ -319,14 +325,15 @@ begin
     t.geom.format := U8;
     t.codec := U8;
     t.geom.mips := U8;
-    z := U8;
+    z := U8;              { the coding level }
     t.geom.width := U32;
     t.geom.height := U32;
     t.codedLen := U32;
     if not (t.geom.format in [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC7]) then
       raise EPtaNewer.Create('written by a newer PTA (unknown block format)');
     if t.codec > PTA_CODEC_PTA1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
-    if (z <> 0) or not PtaGeomValid(t.geom) then raise EPtaData.Create('bad texture geometry');
+    if z <> 0 then raise EPtaNewer.Create('written by a newer PTA (unknown coding level)');
+    if not PtaGeomValid(t.geom) then raise EPtaData.Create('bad texture geometry');
     bytes := PtaGeomBytes(t.geom);
     if (bytes > c.origSize) or (t.codedLen > bytes) then raise EPtaData.Create('bad texture size');
     if (t.codec = PTA_CODEC_STORED) and (t.codedLen <> bytes) then raise EPtaData.Create('bad stored texture size');
@@ -403,27 +410,41 @@ end;
 { ---- the textures on threads ---- }
 
 type
-  { One run over the textures of a file, the ones that need most memory
-    first. Everything is taken before the threads start: each slot's
-    workspace and, to encode, each texture's output. }
+  { a segment of a texture: what one thread codes at a time }
+  TItem = record
+    tex, seg: Integer;
+    late: Boolean;           { after all the others: it reads what they wrote }
+    need, bytes: QWord;      { its workspace and its block bytes }
+  end;
+
+  { One run over the textures of a file, their segments as work items, the
+    ones that need most memory first. Everything is taken before the threads
+    start: each slot's workspace and, to encode, each item's output. }
   TCodeRun = class
     geoms: array of TPtaGeom;
     at, len: array of SizeInt;
-    need: array of QWord;       { the workspace each texture takes (0: none) }
-    order: array of Integer;
+    items: array of TItem;
+    order: array of Integer;    { the early items, then the late ones }
+    early: Integer;             { how many are early }
+    first: Integer;             { the pass running starts here in order }
+    firstItem: array of Integer;{ a texture's first item }
     ws: array of Pointer;       { a workspace a slot }
+    slots: Integer;
     blocks: PByte;              { all the textures' blocks }
-    { encode: each texture's coded bytes (nil: stored) }
+    codec: array of Byte;       { per texture }
+    { encode: each item's coded bytes }
     coded: array of TBytes;
     codedSize: array of SizeInt;
-    codec: array of Byte;
-    { decode: the .pta and where each texture lies in it }
+    { decode: the .pta, and each item's stream in it }
     pta: PByte;
     codedAt, codedLen: array of SizeInt;
-    status: array of TPtaModelStatus;
+    status: array of TPtaModelStatus;   { per item }
     destructor Destroy; override;
+    procedure Plan;
     procedure Sort;
-    function TakeWorkspaces(threads: Integer): Integer;
+    function SlotNeed(s: Integer): QWord;
+    procedure TakeWorkspaces(threads: Integer);
+    procedure RunAll(job: TSlotJob);
     procedure EncodeJob(k: SizeInt; slot: Integer);
     procedure DecodeJob(k: SizeInt; slot: Integer);
   end;
@@ -436,15 +457,52 @@ begin
   inherited Destroy;
 end;
 
-{ most memory first, then largest, then table order: the same order every
-  run }
+{ the items of the textures of geoms; codec per texture is set by the caller }
+procedure TCodeRun.Plan;
+var i, s, n, stripes, count: Integer;
+begin
+  count := 0;
+  SetLength(firstItem, Length(geoms));
+  for i := 0 to High(geoms) do begin
+    firstItem[i] := count;
+    if codec[i] = PTA_CODEC_STORED then Inc(count)
+    else Inc(count, PtaModelSegments(geoms[i]));
+  end;
+  SetLength(items, count);
+  early := 0;
+  for i := 0 to High(geoms) do begin
+    n := 1; stripes := 1;
+    if codec[i] <> PTA_CODEC_STORED then begin
+      n := PtaModelSegments(geoms[i]);
+      stripes := PtaModelStripes(geoms[i]);
+    end;
+    for s := 0 to n - 1 do
+      with items[firstItem[i] + s] do begin
+        tex := i;
+        seg := s;
+        late := s >= stripes;
+        if not late then Inc(early);
+        if codec[i] = PTA_CODEC_STORED then begin
+          need := 0;
+          bytes := PtaGeomBytes(geoms[i]);
+        end else begin
+          need := PtaModelSegMemory(geoms[i], s);
+          bytes := PtaModelSegBytes(geoms[i], s);
+        end;
+      end;
+  end;
+end;
+
+{ early before late; then most memory first, then largest, then table order:
+  the same order every run }
 procedure TCodeRun.Sort;
 var tmp: array of Integer;
 
   function Before(x, y: Integer): Boolean;
   begin
-    if need[x] <> need[y] then Exit(need[x] > need[y]);
-    Result := (len[x] > len[y]) or ((len[x] = len[y]) and (x < y));
+    if items[x].late <> items[y].late then Exit(items[y].late);
+    if items[x].need <> items[y].need then Exit(items[x].need > items[y].need);
+    Result := (items[x].bytes > items[y].bytes) or ((items[x].bytes = items[y].bytes) and (x < y));
   end;
 
   procedure Merge(lo, hi: Integer);
@@ -464,24 +522,34 @@ var tmp: array of Integer;
 var i: Integer;
 begin
   tmp := nil;
-  SetLength(order, Length(geoms));
-  SetLength(tmp, Length(geoms));
+  SetLength(order, Length(items));
+  SetLength(tmp, Length(items));
   for i := 0 to High(order) do order[i] := i;
   Merge(0, Length(order));
 end;
 
-{ Workspaces for up to `threads` slots: slot s's fits the s-th texture of
-  the order and so every one after it. Fewer slots when memory is short;
+{ what slot s's workspace has to hold: in each pass the s-th item of the
+  order, which is at least as large as every one after it }
+function TCodeRun.SlotNeed(s: Integer): QWord;
+begin
+  Result := 0;
+  if s < early then Result := items[order[s]].need;
+  if (s < Length(order) - early) and (items[order[early + s]].need > Result) then
+    Result := items[order[early + s]].need;
+end;
+
+{ Workspaces for up to `threads` slots. Fewer slots when memory is short;
   out of memory when there is not even one. }
-function TCodeRun.TakeWorkspaces(threads: Integer): Integer;
+procedure TCodeRun.TakeWorkspaces(threads: Integer);
 var s, n: Integer; want: QWord;
 begin
   n := threads;
   if n > Length(order) then n := Length(order);
   if n < 1 then n := 1;
   SetLength(ws, n);
+  slots := n;
   for s := 0 to n - 1 do begin
-    want := need[order[s]];
+    want := SlotNeed(s);
     if want = 0 then Continue;
     MemLock;
     try
@@ -492,44 +560,92 @@ begin
     end;
     if ws[s] = nil then begin
       if s = 0 then OutOfMemoryError;
-      Exit(s);
+      slots := s;
+      Break;
     end;
   end;
-  Result := n;
+end;
+
+procedure TCodeRun.RunAll(job: TSlotJob);
+begin
+  first := 0;
+  ParallelFor(early, slots, job);
+  first := early;
+  if Length(order) > early then ParallelFor(Length(order) - early, slots, job);
 end;
 
 procedure TCodeRun.EncodeJob(k: SizeInt; slot: Integer);
-var i: Integer; n: SizeUInt;
+var i, t: Integer; n: SizeUInt;
 begin
-  i := order[k];
-  if need[i] = 0 then Exit;
-  status[i] := PtaModelEncodeIn(ws[slot], geoms[i], blocks + at[i], len[i], @coded[i][0], Length(coded[i]), n);
+  i := order[first + k];
+  t := items[i].tex;
+  if items[i].need = 0 then Exit;
+  status[i] := PtaModelEncodeSegIn(ws[slot], geoms[t], items[i].seg, blocks + at[t], len[t],
+                                   @coded[i][0], Length(coded[i]), n);
   if status[i] = msOK then begin
     if n > SizeUInt(Length(coded[i])) then status[i] := msInternal
-    else begin
-      codedSize[i] := n;
-      codec[i] := PtaModelCodec(geoms[i].format);
-    end;
+    else codedSize[i] := n;
   end;
 end;
 
 procedure TCodeRun.DecodeJob(k: SizeInt; slot: Integer);
-var i: Integer;
+var i, t: Integer;
 begin
-  i := order[k];
-  if codec[i] = PTA_CODEC_STORED then begin
-    Move(pta[codedAt[i]], blocks[at[i]], len[i]);
+  i := order[first + k];
+  t := items[i].tex;
+  if codec[t] = PTA_CODEC_STORED then begin
+    Move(pta[codedAt[i]], blocks[at[t]], len[t]);
     status[i] := msOK;
   end else
-    status[i] := PtaModelDecodeIn(ws[slot], PTA_CODEC_PTA1, geoms[i], pta + codedAt[i], codedLen[i],
-                                  blocks + at[i], len[i]);
+    status[i] := PtaModelDecodeSegIn(ws[slot], PTA_CODEC_PTA1, geoms[t], items[i].seg, pta + codedAt[i],
+                                     codedLen[i], blocks + at[t], len[t]);
+end;
+
+{ room for an item's coded bytes: a texture of one segment stops as soon as
+  it cannot be smaller; a segment of several may grow a little, the others
+  making up for it }
+function CodedRoom(const item: TItem; segments: Integer): SizeInt;
+begin
+  if segments = 1 then Result := item.bytes - 1
+  else Result := item.bytes + item.bytes div 16 + 64;
+end;
+
+procedure PtaCodingMemory(const geoms: array of TPtaGeom; threads: Integer;
+                          out workspaces, buffers: QWord; out items: SizeInt);
+var run: TCodeRun; i, s, n: Integer;
+begin
+  workspaces := 0;
+  buffers := 0;
+  items := 0;
+  if Length(geoms) = 0 then Exit;
+  run := TCodeRun.Create;
+  try
+    SetLength(run.geoms, Length(geoms));
+    SetLength(run.codec, Length(geoms));
+    for i := 0 to High(geoms) do begin
+      run.geoms[i] := geoms[i];
+      run.codec[i] := PtaModelCodec(geoms[i].format);
+    end;
+    run.Plan;
+    run.Sort;
+    items := Length(run.items);
+    n := threads;
+    if n > Length(run.order) then n := Length(run.order);
+    if n < 1 then n := 1;
+    for s := 0 to n - 1 do workspaces := workspaces + run.SlotNeed(s);
+    for i := 0 to High(run.items) do
+      if run.items[i].need > 0 then
+        buffers := buffers + QWord(CodedRoom(run.items[i], PtaModelSegments(geoms[run.items[i].tex])));
+  finally
+    run.Free;
+  end;
 end;
 
 { A .pta of the textures of lay, or nil when it would not be smaller than
   the original (or no texture was coded). }
 function Assemble(const orig: TBytes; const lay: TPtaLayout; const ext: string; threads: Integer): TBytes;
 var run: TCodeRun; blocks, wrap, dummy: TBytes; total, pos, size, segBytes, wrapLen, k: SizeInt;
-    i: Integer; taken: Boolean;
+    i, j, n: Integer; taken, small: Boolean; texSize: array of SizeInt; sum: QWord;
 begin
   Result := nil;
   if (Length(lay.textures) = 0) or (Length(lay.textures) > MAX_TEXTURES) then Exit;
@@ -555,31 +671,47 @@ begin
       Walk(lay, dummy, blocks, wrap, False);
     end;
     run.blocks := @blocks[0];
-    SetLength(run.coded, Length(lay.textures));
     SetLength(run.codec, Length(lay.textures));
-    SetLength(run.codedSize, Length(lay.textures));
-    SetLength(run.status, Length(lay.textures));
-    SetLength(run.need, Length(lay.textures));
-    for i := 0 to High(lay.textures) do begin
-      run.codec[i] := PTA_CODEC_STORED;
+    for i := 0 to High(lay.textures) do run.codec[i] := PtaModelCodec(lay.textures[i].format);
+    run.Plan;
+    SetLength(run.coded, Length(run.items));
+    SetLength(run.codedSize, Length(run.items));
+    SetLength(run.status, Length(run.items));
+    for i := 0 to High(run.items) do begin
       run.status[i] := msOK;
-      if PtaModelCodec(lay.textures[i].format) <> PTA_CODEC_STORED then begin
-        run.need[i] := PtaModelMemory(lay.textures[i]);
-        SetLength(run.coded[i], run.len[i] - 1);
-      end;
+      if run.items[i].need > 0 then
+        SetLength(run.coded[i], CodedRoom(run.items[i], PtaModelSegments(lay.textures[run.items[i].tex])));
     end;
     run.Sort;
     StageEnter(stEncode);
-    ParallelFor(Length(lay.textures), run.TakeWorkspaces(threads), @run.EncodeJob);
+    run.TakeWorkspaces(threads);
+    run.RunAll(@run.EncodeJob);
     taken := False;
     segBytes := 0;
     for k := 0 to lay.segCount - 1 do
       if lay.segs[k].kind = SEG_LEVEL then Inc(segBytes, 6) else Inc(segBytes, 5);
     size := PTA_HEADER + Length(ext) + 12 + 16 * Length(lay.textures) + segBytes + wrapLen;
-    for i := 0 to High(run.status) do begin
+    for i := 0 to High(run.status) do
       if run.status[i] in [msInternal, msData, msMemory] then raise EPtaBug.Create('the coder failed on a texture');
-      if run.codec[i] = PTA_CODEC_STORED then Inc(size, run.len[i])
-      else begin Inc(size, run.codedSize[i]); taken := True; end;
+    { a texture whose coded form would not be smaller is stored }
+    texSize := nil;
+    SetLength(texSize, Length(lay.textures));
+    for i := 0 to High(lay.textures) do begin
+      if run.codec[i] <> PTA_CODEC_STORED then begin
+        n := PtaModelSegments(lay.textures[i]);
+        sum := 0;
+        if n > 1 then sum := QWord(n) * 4;
+        small := True;
+        for j := run.firstItem[i] to run.firstItem[i] + n - 1 do begin
+          if run.status[j] <> msOK then small := False;
+          sum := sum + QWord(run.codedSize[j]);
+        end;
+        if not small or (sum >= QWord(run.len[i])) then run.codec[i] := PTA_CODEC_STORED
+        else texSize[i] := sum;
+      end;
+      if run.codec[i] = PTA_CODEC_STORED then texSize[i] := run.len[i]
+      else taken := True;
+      Inc(size, texSize[i]);
     end;
     if not taken or (size >= Length(orig)) or (QWord(Length(orig)) > QWord(size) * MAX_EXPANSION_RATIO) then Exit;
 
@@ -592,12 +724,11 @@ begin
       Result[pos] := lay.textures[i].format;
       Result[pos + 1] := run.codec[i];
       Result[pos + 2] := lay.textures[i].mips;
-      Result[pos + 3] := 0;
+      Result[pos + 3] := lay.textures[i].level;
       Inc(pos, 4);
       Put32(Result, pos, lay.textures[i].width);
       Put32(Result, pos, lay.textures[i].height);
-      if run.codec[i] = PTA_CODEC_STORED then Put32(Result, pos, run.len[i])
-      else Put32(Result, pos, run.codedSize[i]);
+      Put32(Result, pos, texSize[i]);
     end;
     for k := 0 to lay.segCount - 1 do begin
       Result[pos] := lay.segs[k].kind;
@@ -619,8 +750,13 @@ begin
         Move(blocks[run.at[i]], Result[pos], run.len[i]);
         Inc(pos, run.len[i]);
       end else begin
-        Move(run.coded[i][0], Result[pos], run.codedSize[i]);
-        Inc(pos, run.codedSize[i]);
+        n := PtaModelSegments(lay.textures[i]);
+        if n > 1 then
+          for j := run.firstItem[i] to run.firstItem[i] + n - 1 do Put32(Result, pos, run.codedSize[j]);
+        for j := run.firstItem[i] to run.firstItem[i] + n - 1 do begin
+          Move(run.coded[j][0], Result[pos], run.codedSize[j]);
+          Inc(pos, run.codedSize[j]);
+        end;
       end;
     end;
     if pos <> size then raise EPtaBug.Create('the container''s size is not what was counted');
@@ -630,7 +766,7 @@ begin
 end;
 
 function Decode(const p: TBytes; const c: TPtaContainer; threads: Integer): TBytes;
-var run: TCodeRun; blocks, wrap: TBytes; total: SizeInt; i: Integer;
+var run: TCodeRun; blocks, wrap: TBytes; total: SizeInt; i, j, n: Integer; sAt, sLen: array of SizeInt;
 begin
   Result := nil;
   if c.stored then begin
@@ -649,18 +785,32 @@ begin
     run.blocks := @blocks[0];
     run.pta := @p[0];
     SetLength(run.codec, Length(run.geoms));
-    SetLength(run.codedAt, Length(run.geoms));
-    SetLength(run.codedLen, Length(run.geoms));
-    SetLength(run.status, Length(run.geoms));
-    SetLength(run.need, Length(run.geoms));
+    for i := 0 to High(run.geoms) do run.codec[i] := c.textures[i].codec;
+    run.Plan;
+    SetLength(run.codedAt, Length(run.items));
+    SetLength(run.codedLen, Length(run.items));
+    SetLength(run.status, Length(run.items));
     for i := 0 to High(run.geoms) do begin
-      run.codec[i] := c.textures[i].codec;
-      run.codedAt[i] := c.textures[i].codedAt;
-      run.codedLen[i] := c.textures[i].codedLen;
-      if run.codec[i] <> PTA_CODEC_STORED then run.need[i] := PtaModelMemory(run.geoms[i]);
+      j := run.firstItem[i];
+      if run.codec[i] = PTA_CODEC_STORED then begin
+        run.codedAt[j] := c.textures[i].codedAt;
+        run.codedLen[j] := c.textures[i].codedLen;
+        Continue;
+      end;
+      n := PtaModelSegments(run.geoms[i]);
+      sAt := nil; sLen := nil;
+      SetLength(sAt, n);
+      SetLength(sLen, n);
+      if not PtaSegSplit(run.geoms[i], run.pta + c.textures[i].codedAt, c.textures[i].codedLen, sAt, sLen) then
+        raise EPtaData.Create('a texture''s coded data is damaged');
+      for n := 0 to High(sAt) do begin
+        run.codedAt[j + n] := c.textures[i].codedAt + sAt[n];
+        run.codedLen[j + n] := sLen[n];
+      end;
     end;
     run.Sort;
-    ParallelFor(Length(run.geoms), run.TakeWorkspaces(threads), @run.DecodeJob);
+    run.TakeWorkspaces(threads);
+    run.RunAll(@run.DecodeJob);
     for i := 0 to High(run.status) do
       case run.status[i] of
         msOK: ;

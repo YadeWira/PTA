@@ -8,6 +8,14 @@
   integers. Any change of a context, a predictor, an update or their order
   is a different codec.
 
+  A texture is coded as one or more segments, each a stream of its own with
+  a model of its own. A segment is a horizontal stripe through the mip
+  chain (rows r >> l of level l), so that the parent of every row it codes
+  is in the same stripe; the levels too short to be striped make one last
+  segment, which reads the parent level the stripes wrote. The stripes are
+  independent of each other; the last one needs all of them. The split
+  depends on the geometry alone.
+
   Range and overflow checks are off here, and only here: the hashes and the
   arithmetic coder wrap on purpose and the inner loops run some hundred
   times a byte. Memory safety does not depend on the input: the number of
@@ -35,19 +43,34 @@ const
   { the deepest mip chain: 65536 -> 1 }
   PTAM_MAX_LEVELS = 17;
   PTAM_HAS_SSE2 = {$ifdef PTA_SSE2}True{$else}False{$endif};
+  { the kernels to run, the same results with each. PTAM_AVX2 is for a
+    processor that has it: the caller checks }
+  PTAM_PLAIN = 0;
+  PTAM_SSE2 = 1;
+  PTAM_AVX2 = 2;
 
-{ bytes of all levels; bytes of workspace the caller provides, 8-byte aligned }
+{ bytes of all levels }
 function PtamDataSize(width, height: LongWord; mips: Integer): QWord;
-function PtamWorkspace(width, height: LongWord; mips: Integer): QWord;
+{ the segments of a texture, and how many of them are stripes: segment
+  numbers 0 .. stripes - 1 are independent, the others (at most one) come
+  after all of those }
+function PtamSegments(width, height: LongWord; mips: Integer): LongInt;
+function PtamStripes(width, height: LongWord; mips: Integer): LongInt;
+{ the block bytes a segment codes, and the workspace it takes (8-byte
+  aligned) }
+function PtamSegBytes(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtamSegWorkspace(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
 
-{ src: the blocks, level 0 first, each level in row order. Writes at most
-  cap bytes. ws: PtamWorkspace bytes. simd: use the SSE2 kernels (same
-  output). }
-function PtamEncode(width, height: LongWord; mips: Integer; src, dst: PByte; cap: SizeUInt;
-  out len: SizeUInt; ws: Pointer; simd: Boolean): Integer;
-{ dst: PtamDataSize bytes. Reading past src gives zeros. }
-function PtamDecode(width, height: LongWord; mips: Integer; src: PByte; srcLen: SizeUInt;
-  dst: PByte; ws: Pointer; simd: Boolean): Integer;
+{ src: the whole texture's blocks, level 0 first, each level in row order.
+  Writes at most cap bytes. ws: PtamSegWorkspace bytes. kern: PTAM_PLAIN,
+  PTAM_SSE2 or PTAM_AVX2 (same output). }
+function PtamEncodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src, dst: PByte; cap: SizeUInt;
+  out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
+{ dst: the whole texture (PtamDataSize bytes), of which the segment's blocks
+  are written; for a segment past the stripes, the stripes' blocks must be
+  there. Reading past src gives zeros. }
+function PtamDecodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src: PByte; srcLen: SizeUInt;
+  dst: PByte; ws: Pointer; kern: LongInt): Integer;
 
 implementation
 
@@ -61,7 +84,10 @@ const
   cNWSET = 4096;            { weight sets per mixer }
   cNSF = 256;               { weight sets of the final mixer }
   cNP = 9;                  { pixel predictors }
-  TLOG_MAX = 21;            { log2 of the slots per context }
+  TLOG_MAX = 20;            { log2 of the slots per context }
+  SEG_BLOCKS = 65536;       { a stripe has at least these blocks of level 0 }
+  CUR_ROWS = 8;             { pixel rows held of the level: two block rows }
+  PAR_ROWS = 12;            { and of its parent: three block rows }
   TLOG_ADD = 3;
   LR_BASE = 256;            { mixer rate (Q16 of 1), plus a boost that fades }
   LR_BOOST = 1536;
@@ -79,8 +105,11 @@ type
   end;
   PBlk = ^TBlk;
 
+  { a window on a level's pixels: img holds rows from `base` on; mr, one
+    byte a block, from block row base / 4 (parent window only) }
   TLevel = record
     bw, bh: LongWord;
+    base: LongInt;
     img, mr: PByte;
   end;
   PLevel = ^TLevel;
@@ -88,6 +117,42 @@ type
   TWeights = array[0..cNWSET * cNI - 1] of LongInt;
   TFour = array[0..3] of LongInt;
   TDirect = array[0..cNN - 1] of LongInt;
+
+  { what one modelled bit needs, laid out for the kernels }
+  TBit = record
+    wp: array[0..cNS - 1] of PLongInt;
+    slot: array[0..cNC - 1] of Pointer;
+    inp: array[0..cNI - 1] of SmallInt;   { every input is within +-3071 }
+    d: TFour;                             { the mixers' outputs; d[3] = 0 }
+    fw: PLongInt;
+    ue: array[0..cNS - 1] of LongInt;
+    p: LongInt;
+  end;
+  PBit = ^TBit;
+
+  { the pixel being coded; every vector has one lane per REAL channel }
+  TPix = record
+    pr: array[0..cNP - 1] of TFour;
+    f: array[0..5] of TFour;              { features of the linear predictor }
+    act: TFour;                           { -1 for the channels of the plane }
+    mp, mw, mnb: TFour;
+    w1, n1, nw, ne, ww, nn: LongWord;     { neighbour pixels, four bytes each }
+    left, top: LongWord;                  { W and N inside the block, or 0 }
+    scale: LongInt;                       { of the neighbour error: 0, 90, 180 }
+    cl, ct: LongInt;                      { -1 if left / top is in the block }
+    hm: LongInt;
+    lw: PLongInt;                         { [feature][channel] }
+    pad: array[0..1] of LongInt;
+    mpl, mpt: TFour;                      { mip pixels of left and top }
+  end;
+  PPix = ^TPix;
+
+  { the endpoint value being coded: its predictions }
+  TEndp = record
+    ctr, inv, lower, upper, middle: array[0..11] of LongInt;
+    mu: array[0..11] of LongInt;
+  end;
+  PEndp = ^TEndp;
 
   TState = record
     { arithmetic coder }
@@ -102,18 +167,21 @@ type
     tlog: LongWord;
     w: array[0..cNS - 1] of TWeights;
     wn: array[0..cNS - 1, 0..cNWSET - 1] of Word;
-    fw: array[0..cNSF - 1, 0..cNS - 1] of LongInt;
+    fw: array[0..cNSF - 1, 0..3] of LongInt;   { the fourth stays 0 }
     esc: array[0..8, 0..3, 0..3, 0..cNN - 1] of LongInt;  { endpoint spread, Q8 }
     se: array[0..7, 0..79, 0..cNP - 1] of LongInt;        { pixel spread, Q8 }
-    lms: array[0..1, 0..3, 0..3, 0..5] of LongInt;        { [mip][chan][2x2][feature], Q16 }
+    lms: array[0..1, 0..3, 0..5, 0..3] of LongInt;        { [mip][2x2][feature][chan], Q16 }
+    avx2: Boolean;
+    bit: TBit;
+    pix: TPix;
     { per bit }
     kk: array[0..15] of LongWord;    { context values being prepared }
-    base: array[0..cNC - 1] of LongWord;  { bucket start of each context }
-    nu: TDirect;                     { direct inputs, Q8 logit }
-    inp: array[0..cNI - 1] of SmallInt;   { every input is within +-3071 }
+    base: array[0..15] of LongWord;  { bucket start of each context }
+    nu: array[0..cNN] of LongInt;    { direct inputs, Q8 logit; then the bias }
     ring: PBlk;
     ringn: LongWord;
-    lv: array[0..PTAM_MAX_LEVELS - 1] of TLevel;
+    top: LongInt;                { the segment's first block row of the level }
+    cur, par: TLevel;
   end;
   PState = ^TState;
 
@@ -198,7 +266,16 @@ begin
   Result := T_SQ[d + 3072];
 end;
 
-{ ---- the kernels: plain and SSE2, the same results ---- }
+var
+  T_LR: array[0..16383] of Word;    { mixer rate by use count shr 2 }
+
+procedure InitRates;
+var i: LongInt;
+begin
+  for i := 0 to High(T_LR) do T_LR[i] := Word(LR_BASE + LR_BOOST * 64 div (i + 64));
+end;
+
+{ ---- the kernels: plain, SSE2 and AVX2, the same results ---- }
 
 function MixDotPlain(w: PLongInt; inp: PSmallInt): LongInt;
 var i, dot: LongInt;
@@ -571,32 +648,29 @@ asm
   mov rdx, r8
   mov rcx, r9
 {$endif}
+  mov r11, rdx                  { res }
   lea r10, [rip + T_SQRT]
   xor ecx, ecx
   mov r8d, $40000000            { smallest }
   xor r9d, r9d                  { its place }
 @loop:
   mov eax, [rdi + rcx * 4]
+  mov edx, eax
+  shr edx, 6
   cmp eax, 4096
-  jge @big
+  cmovae eax, edx
   movzx eax, word ptr [r10 + rax * 2]
-  jmp @store
-@big:
-  shr eax, 6
-  movzx eax, word ptr [r10 + rax * 2]
-  shl eax, 3
-@store:
+  lea edx, [rax * 8]
+  cmovae eax, edx               { the flags of the cmp are still there }
   mov [rdi + rcx * 4], eax
   cmp eax, r8d
-  jge @next
-  mov r8d, eax
-  mov r9d, ecx
-@next:
+  cmovl r8d, eax
+  cmovl r9d, ecx
   inc ecx
   cmp ecx, esi
   jl @loop
-  mov [rdx], r8d
-  mov [rdx + 4], r9d
+  mov [r11], r8d
+  mov [r11 + 4], r9d
 {$ifdef WINDOWS}
   pop rsi
   pop rdi
@@ -635,6 +709,680 @@ asm
   cmp ebx, esi
   jl @loop
   pop rbx
+{$ifdef WINDOWS}
+  pop rsi
+  pop rdi
+{$endif}
+end;
+
+const
+  V_2048: array[0..7] of LongInt = (2048, 2048, 2048, 2048, 2048, 2048, 2048, 2048);
+  V_WMAX: array[0..7] of LongInt = (524287, 524287, 524287, 524287, 524287, 524287, 524287, 524287);
+  V_WMIN: array[0..7] of LongInt = (-524287, -524287, -524287, -524287, -524287, -524287, -524287, -524287);
+
+{ ---- AVX2 kernels: the same results. Only xmm0..xmm5, which both calling
+  conventions leave to the callee ---- }
+
+{ the twelve counters into inp, the direct inputs after them, the three
+  mixers and the final one. Returns p (also in b^.p). }
+function PredictAvx2(b: PBit; slot0, base: PLongWord; nu: PLongInt): LongInt; assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  push rsi
+  mov rdi, rcx
+  mov rsi, rdx
+  mov rdx, r8
+  mov rcx, r9
+{$endif}
+  push rbx
+  push rbp
+  lea r10, [rip + T_ST]
+  lea r11, [rip + T_CONF]
+  { slot addresses }
+  xor r9d, r9d
+@ctr:
+  mov eax, [rdx + r9 * 4]
+  lea rax, [rsi + rax * 4]
+  mov [rdi + r9 * 8 + 24], rax          { TBit.slot }
+  mov eax, [rax]
+  movzx r8d, ax
+  shr eax, 20
+  xor eax, $800
+  movsx eax, word ptr [r10 + rax * 2]
+  movzx r8d, word ptr [r11 + r8 * 2]
+  imul eax, r8d
+  sar eax, 8
+  mov [rdi + r9 * 2 + 120], ax          { TBit.inp }
+  inc r9d
+  cmp r9d, 12
+  jl @ctr
+  vmovdqu xmm0, [rcx]
+  vpackssdw xmm0, xmm0, [rcx + 16]
+  vmovdqu xmm1, [rcx + 32]
+  vpackssdw xmm1, xmm1, xmm1
+  vmovdqu [rdi + 144], xmm0             { inp 12..19 }
+  vmovq qword ptr [rdi + 160], xmm1     { inp 20..23 }
+
+  vmovdqu ymm0, [rdi + 120]
+  vpermq ymm0, ymm0, $D8                { the order packssdw gives }
+  vmovdqu xmm5, [rdi + 152]             { inp 16..23 }
+  mov rax, [rdi]
+  vmovdqu ymm1, [rax]
+  vmovdqu ymm2, [rax + 32]
+  vpsrad ymm1, ymm1, 6
+  vpsrad ymm2, ymm2, 6
+  vpackssdw ymm1, ymm1, ymm2
+  vpmaddwd ymm1, ymm1, ymm0
+  vmovdqu xmm2, [rax + 64]
+  vmovdqu xmm3, [rax + 80]
+  vpsrad xmm2, xmm2, 6
+  vpsrad xmm3, xmm3, 6
+  vpackssdw xmm2, xmm2, xmm3
+  vpmaddwd xmm2, xmm2, xmm5
+  vextracti128 xmm3, ymm1, 1
+  vpaddd xmm1, xmm1, xmm3
+  vpaddd xmm1, xmm1, xmm2               { mixer 0, four partial sums }
+
+  mov rax, [rdi + 8]
+  vmovdqu ymm2, [rax]
+  vmovdqu ymm3, [rax + 32]
+  vpsrad ymm2, ymm2, 6
+  vpsrad ymm3, ymm3, 6
+  vpackssdw ymm2, ymm2, ymm3
+  vpmaddwd ymm2, ymm2, ymm0
+  vmovdqu xmm3, [rax + 64]
+  vmovdqu xmm4, [rax + 80]
+  vpsrad xmm3, xmm3, 6
+  vpsrad xmm4, xmm4, 6
+  vpackssdw xmm3, xmm3, xmm4
+  vpmaddwd xmm3, xmm3, xmm5
+  vextracti128 xmm4, ymm2, 1
+  vpaddd xmm2, xmm2, xmm4
+  vpaddd xmm2, xmm2, xmm3               { mixer 1 }
+  vphaddd xmm1, xmm1, xmm2
+
+  mov rax, [rdi + 16]
+  vmovdqu ymm2, [rax]
+  vmovdqu ymm3, [rax + 32]
+  vpsrad ymm2, ymm2, 6
+  vpsrad ymm3, ymm3, 6
+  vpackssdw ymm2, ymm2, ymm3
+  vpmaddwd ymm2, ymm2, ymm0
+  vmovdqu xmm3, [rax + 64]
+  vmovdqu xmm4, [rax + 80]
+  vpsrad xmm3, xmm3, 6
+  vpsrad xmm4, xmm4, 6
+  vpackssdw xmm3, xmm3, xmm4
+  vpmaddwd xmm3, xmm3, xmm5
+  vextracti128 xmm4, ymm2, 1
+  vpaddd xmm2, xmm2, xmm4
+  vpaddd xmm2, xmm2, xmm3               { mixer 2 }
+  vpxor xmm3, xmm3, xmm3
+  vphaddd xmm2, xmm2, xmm3
+  vphaddd xmm1, xmm1, xmm2              { d0 d1 d2 0 }
+  vpsrad xmm1, xmm1, 10
+  mov eax, -3071
+  vmovd xmm2, eax
+  vpbroadcastd xmm2, xmm2
+  vpmaxsd xmm1, xmm1, xmm2
+  mov eax, 3071
+  vmovd xmm2, eax
+  vpbroadcastd xmm2, xmm2
+  vpminsd xmm1, xmm1, xmm2
+  vmovdqu [rdi + 168], xmm1             { TBit.d }
+  mov rax, [rdi + 184]                  { TBit.fw }
+  vpmulld xmm1, xmm1, [rax]
+  vpshufd xmm2, xmm1, $4E
+  vpaddd xmm1, xmm1, xmm2
+  vpshufd xmm2, xmm1, $B1
+  vpaddd xmm1, xmm1, xmm2
+  vmovd eax, xmm1
+  sar eax, 16
+  mov ecx, -3071
+  cmp eax, ecx
+  cmovl eax, ecx
+  mov ecx, 3071
+  cmp eax, ecx
+  cmovg eax, ecx
+  lea r10, [rip + T_SQ]
+  movsxd rax, eax
+  mov eax, [r10 + rax * 4 + 12288]
+  shr eax, 4
+  mov [rdi + 204], eax                  { TBit.p }
+  vzeroupper
+  pop rbp
+  pop rbx
+{$ifdef WINDOWS}
+  pop rsi
+  pop rdi
+{$endif}
+end;
+
+{ the three weight sets (errors in b^.ue) and the twelve counters }
+procedure UpdateAvx2(b: PBit; y: LongInt); assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  push rsi
+  mov rdi, rcx
+  mov rsi, rdx
+{$endif}
+  imul r10d, esi, 65535         { the target }
+  vpmovzxwd ymm0, [rdi + 120]
+  vpmovzxwd ymm1, [rdi + 136]
+  vpmovzxwd ymm2, [rdi + 152]
+  xor r9d, r9d
+@mix:
+  mov rax, [rdi + r9 * 8]               { TBit.wp }
+  movzx ecx, word ptr [rdi + r9 * 4 + 192]   { TBit.ue }
+  vmovd xmm3, ecx
+  vpbroadcastd ymm3, xmm3
+  vpmaddwd ymm5, ymm0, ymm3
+  vpaddd ymm5, ymm5, [rip + V_2048]
+  vpsrad ymm5, ymm5, 12
+  vpaddd ymm5, ymm5, [rax + 0]
+  vpminsd ymm5, ymm5, [rip + V_WMAX]
+  vpmaxsd ymm5, ymm5, [rip + V_WMIN]
+  vmovdqu [rax + 0], ymm5
+  vpmaddwd ymm5, ymm1, ymm3
+  vpaddd ymm5, ymm5, [rip + V_2048]
+  vpsrad ymm5, ymm5, 12
+  vpaddd ymm5, ymm5, [rax + 32]
+  vpminsd ymm5, ymm5, [rip + V_WMAX]
+  vpmaxsd ymm5, ymm5, [rip + V_WMIN]
+  vmovdqu [rax + 32], ymm5
+  vpmaddwd ymm5, ymm2, ymm3
+  vpaddd ymm5, ymm5, [rip + V_2048]
+  vpsrad ymm5, ymm5, 12
+  vpaddd ymm5, ymm5, [rax + 64]
+  vpminsd ymm5, ymm5, [rip + V_WMAX]
+  vpmaxsd ymm5, ymm5, [rip + V_WMIN]
+  vmovdqu [rax + 64], ymm5
+  inc r9d
+  cmp r9d, 3
+  jl @mix
+  vzeroupper
+
+  lea r11, [rip + T_RATE]
+  xor r9d, r9d
+@loop:
+  mov rcx, [rdi + r9 * 8 + 24]          { TBit.slot }
+  mov eax, [rcx]
+  movzx edx, ax                 { n }
+  shr eax, 16
+  xor eax, $8000                { p }
+  cmp edx, 60                   { NLIM }
+  adc edx, 0
+  movzx r8d, word ptr [r11 + rdx * 2]
+  mov esi, r10d
+  sub esi, eax
+  movsxd rsi, esi
+  imul rsi, r8
+  sar rsi, 16
+  add eax, esi
+  mov esi, 16
+  cmp eax, esi
+  cmovl eax, esi
+  mov esi, 65519
+  cmp eax, esi
+  cmovg eax, esi
+  xor eax, $8000
+  shl eax, 16
+  or eax, edx
+  mov [rcx], eax
+  inc r9d
+  cmp r9d, 12
+  jl @loop
+{$ifdef WINDOWS}
+  pop rsi
+  pop rdi
+{$endif}
+end;
+
+{ the nine predictions and the features; TPix offsets: pr 0, f 144, act 240,
+  mp 256, mw 272, mnb 288, w1 304, n1 308, nw 312, ne 316, ww 320, nn 324,
+  left 328, top 332, scale 336, cl 340, ct 344, hm 348, lw 352 }
+procedure PredPixAvx2(x: PPix); assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  mov rdi, rcx
+{$endif}
+  vpmovzxbd xmm0, [rdi + 304]           { w1 }
+  vpmovzxbd xmm1, [rdi + 308]           { n1 }
+  vpmovzxbd xmm2, [rdi + 312]           { nw }
+  vpmovzxbd xmm3, [rdi + 316]           { ne }
+  vmovdqu [rdi], xmm0                   { pr0 }
+  vmovdqu [rdi + 16], xmm1              { pr1 }
+  vpaddd xmm4, xmm0, xmm1
+  vpcmpeqd xmm5, xmm5, xmm5
+  vpsubd xmm4, xmm4, xmm5               { w1 + n1 + 1 }
+  vpsrld xmm4, xmm4, 1
+  vmovdqu [rdi + 32], xmm4              { pr2 }
+  vpaddd xmm4, xmm0, xmm1
+  vpsubd xmm4, xmm4, xmm2
+  vpminsd xmm5, xmm0, xmm1
+  vpmaxsd xmm4, xmm4, xmm5
+  vpmaxsd xmm5, xmm0, xmm1
+  vpminsd xmm4, xmm4, xmm5
+  vmovdqu [rdi + 48], xmm4              { pr3 }
+  vpaddd xmm4, xmm0, xmm1
+  vpaddd xmm4, xmm4, xmm3
+  vpaddd xmm4, xmm4, xmm4               { 2 (w + n + ne) }
+  vpaddd xmm4, xmm4, xmm0
+  vpaddd xmm4, xmm4, xmm2
+  mov eax, 4
+  vmovd xmm5, eax
+  vpbroadcastd xmm5, xmm5
+  vpaddd xmm4, xmm4, xmm5
+  vpsrad xmm4, xmm4, 3
+  vmovdqu [rdi + 64], xmm4              { pr4 }
+  vpmovzxbd xmm4, [rdi + 320]           { ww }
+  vpmovzxbd xmm5, [rdi + 324]           { nn }
+  vpaddd xmm4, xmm4, xmm5
+  vpaddd xmm5, xmm0, xmm1
+  vpaddd xmm5, xmm5, xmm5
+  vpsubd xmm5, xmm5, xmm4
+  vpcmpeqd xmm4, xmm4, xmm4
+  vpsubd xmm5, xmm5, xmm4
+  vpsrad xmm5, xmm5, 1
+  vpxor xmm4, xmm4, xmm4
+  vpmaxsd xmm5, xmm5, xmm4
+  mov eax, 255
+  vmovd xmm4, eax
+  vpbroadcastd xmm4, xmm4
+  vpminsd xmm5, xmm5, xmm4
+  vmovdqu [rdi + 80], xmm5              { pr5 }
+  mov rax, [rdi + 352]                  { lw }
+  cmp dword ptr [rdi + 348], 0
+  je @nomip
+  vmovdqu xmm4, [rdi + 256]             { m }
+  vmovdqu [rdi + 96], xmm4              { pr6 }
+  { features }
+  vpsubd xmm5, xmm0, xmm4
+  vmovdqu [rdi + 144], xmm5
+  vpsubd xmm5, xmm1, xmm4
+  vmovdqu [rdi + 160], xmm5
+  vpsubd xmm5, xmm0, [rdi + 272]        { w1 - mw }
+  vpand xmm5, xmm5, [rdi + 176]
+  vmovdqu [rdi + 176], xmm5
+  vpsubd xmm5, xmm1, [rdi + 288]        { n1 - mnb }
+  vpand xmm5, xmm5, [rdi + 192]
+  vmovdqu [rdi + 192], xmm5
+  vpsubd xmm5, xmm2, xmm4
+  vmovdqu [rdi + 208], xmm5
+  vpsubd xmm5, xmm3, xmm4
+  vmovdqu [rdi + 224], xmm5
+  { pr7: mip plus the neighbours' error }
+  vpmovzxbd xmm0, [rdi + 328]           { left }
+  vpsubd xmm0, xmm0, [rdi + 368]
+  vpmovzxbd xmm1, [rdi + 332]           { top }
+  vpsubd xmm1, xmm1, [rdi + 384]
+  vmovd xmm2, dword ptr [rdi + 340]
+  vpbroadcastd xmm2, xmm2
+  vpand xmm0, xmm0, xmm2
+  vmovd xmm2, dword ptr [rdi + 344]
+  vpbroadcastd xmm2, xmm2
+  vpand xmm1, xmm1, xmm2
+  vpaddd xmm0, xmm0, xmm1
+  vmovd xmm2, dword ptr [rdi + 336]
+  vpbroadcastd xmm2, xmm2
+  vpmulld xmm0, xmm0, xmm2
+  vpsrad xmm1, xmm0, 31                 { div 256 toward zero }
+  vpsrld xmm1, xmm1, 24
+  vpaddd xmm0, xmm0, xmm1
+  vpsrad xmm0, xmm0, 8
+  vpaddd xmm0, xmm0, xmm4
+  vpxor xmm1, xmm1, xmm1
+  vpmaxsd xmm0, xmm0, xmm1
+  mov ecx, 255
+  vmovd xmm1, ecx
+  vpbroadcastd xmm1, xmm1
+  vpminsd xmm0, xmm0, xmm1
+  vmovdqu [rdi + 112], xmm0             { pr7 }
+  vmovdqa xmm5, xmm4                    { base of pr8 = m }
+  jmp @lms
+@nomip:
+  vpxor xmm4, xmm4, xmm4
+  vmovdqu [rdi + 96], xmm4
+  vmovdqu [rdi + 112], xmm4
+  vmovdqu xmm4, [rdi + 32]              { m = pr2 }
+  vpsubd xmm5, xmm0, xmm4
+  vmovdqu [rdi + 144], xmm5
+  vpsubd xmm5, xmm1, xmm4
+  vmovdqu [rdi + 160], xmm5
+  vpsubd xmm5, xmm2, xmm4
+  vmovdqu [rdi + 176], xmm5
+  vpsubd xmm5, xmm3, xmm4
+  vmovdqu [rdi + 192], xmm5
+  vpmovzxbd xmm5, [rdi + 320]
+  vpsubd xmm5, xmm5, xmm4
+  vmovdqu [rdi + 208], xmm5
+  vpmovzxbd xmm5, [rdi + 324]
+  vpsubd xmm5, xmm5, xmm4
+  vmovdqu [rdi + 224], xmm5
+  vmovdqa xmm5, xmm4
+@lms:
+  vmovdqu xmm0, [rdi + 144]
+  vpmulld xmm0, xmm0, [rax]
+  vmovdqu xmm1, [rdi + 160]
+  vpmulld xmm1, xmm1, [rax + 16]
+  vpaddd xmm0, xmm0, xmm1
+  vmovdqu xmm1, [rdi + 176]
+  vpmulld xmm1, xmm1, [rax + 32]
+  vpaddd xmm0, xmm0, xmm1
+  vmovdqu xmm1, [rdi + 192]
+  vpmulld xmm1, xmm1, [rax + 48]
+  vpaddd xmm0, xmm0, xmm1
+  vmovdqu xmm1, [rdi + 208]
+  vpmulld xmm1, xmm1, [rax + 64]
+  vpaddd xmm0, xmm0, xmm1
+  vmovdqu xmm1, [rdi + 224]
+  vpmulld xmm1, xmm1, [rax + 80]
+  vpaddd xmm0, xmm0, xmm1
+  mov ecx, 32768
+  vmovd xmm1, ecx
+  vpbroadcastd xmm1, xmm1
+  vpaddd xmm0, xmm0, xmm1
+  vpsrad xmm0, xmm0, 16
+  vpaddd xmm0, xmm0, xmm5
+  vpxor xmm1, xmm1, xmm1
+  vpmaxsd xmm0, xmm0, xmm1
+  mov ecx, 255
+  vmovd xmm1, ecx
+  vpbroadcastd xmm1, xmm1
+  vpminsd xmm0, xmm0, xmm1
+  vmovdqu [rdi + 128], xmm0             { pr8 }
+  { only the channels of the plane }
+  vmovdqu xmm0, [rdi + 240]
+  xor eax, eax
+@mask:
+  vpand xmm1, xmm0, [rdi + rax]
+  vmovdqu [rdi + rax], xmm1
+  add eax, 16
+  cmp eax, 144
+  jl @mask
+  vzeroupper
+{$ifdef WINDOWS}
+  pop rdi
+{$endif}
+end;
+
+{ the linear predictor's weights after the pixel `got` (masked like pr) }
+procedure AdaptPixAvx2(x: PPix; got: PLongInt); assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  push rsi
+  mov rdi, rcx
+  mov rsi, rdx
+{$endif}
+  vmovdqu xmm0, [rsi]
+  vpsubd xmm0, xmm0, [rdi + 128]        { er }
+  vpslld xmm0, xmm0, 10
+  { norm = 64 + sum f^2, then its bit length per channel }
+  vmovdqu xmm1, [rdi + 144]
+  vpmulld xmm1, xmm1, xmm1
+  xor eax, eax
+@sq:
+  vmovdqu xmm2, [rdi + rax + 160]
+  vpmulld xmm2, xmm2, xmm2
+  vpaddd xmm1, xmm1, xmm2
+  add eax, 16
+  cmp eax, 80
+  jl @sq
+  mov eax, 64
+  vmovd xmm2, eax
+  vpbroadcastd xmm2, xmm2
+  vpaddd xmm1, xmm1, xmm2
+  vmovd eax, xmm1
+  bsr eax, eax
+  inc eax
+  vmovd xmm2, eax
+  vpextrd eax, xmm1, 1
+  bsr eax, eax
+  inc eax
+  vpinsrd xmm2, xmm2, eax, 1
+  vpextrd eax, xmm1, 2
+  bsr eax, eax
+  inc eax
+  vpinsrd xmm2, xmm2, eax, 2
+  vpextrd eax, xmm1, 3
+  bsr eax, eax
+  inc eax
+  vpinsrd xmm2, xmm2, eax, 3
+  mov eax, 262144
+  vmovd xmm3, eax
+  vpbroadcastd xmm3, xmm3
+  mov eax, -262144
+  vmovd xmm4, eax
+  vpbroadcastd xmm4, xmm4
+  mov rax, [rdi + 352]
+  xor ecx, ecx
+@up:
+  vpmulld xmm1, xmm0, [rdi + rcx + 144]
+  vpsravd xmm1, xmm1, xmm2
+  vpaddd xmm1, xmm1, [rax + rcx]
+  vpmaxsd xmm1, xmm1, xmm4
+  vpminsd xmm1, xmm1, xmm3
+  vmovdqu [rax + rcx], xmm1
+  add ecx, 16
+  cmp ecx, 96
+  jl @up
+  vzeroupper
+{$ifdef WINDOWS}
+  pop rsi
+  pop rdi
+{$endif}
+end;
+
+const
+  V_HSALT: array[0..15] of LongWord = ($CA516EC7, $503D3932, $D629039D, $5C14CE08, $E2009873, $67EC62DE, $EDD82D49, $73C3F7B4, $F9AFC21F, $7F9B8C8A, $058756F5, $8B732160, $115EEBCB, $974AB636, $1D3680A1, $A3224B0C);
+  V_HADD: array[0..7] of LongWord = ($7F4A7C15, $7F4A7C15, $7F4A7C15, $7F4A7C15, $7F4A7C15, $7F4A7C15, $7F4A7C15, $7F4A7C15);
+  V_HMUL1: array[0..7] of LongWord = ($9E3779B1, $9E3779B1, $9E3779B1, $9E3779B1, $9E3779B1, $9E3779B1, $9E3779B1, $9E3779B1);
+  V_HMUL2: array[0..7] of LongWord = ($85EBCA6B, $85EBCA6B, $85EBCA6B, $85EBCA6B, $85EBCA6B, $85EBCA6B, $85EBCA6B, $85EBCA6B);
+  V_HMUL3: array[0..7] of LongWord = ($2545F491, $2545F491, $2545F491, $2545F491, $2545F491, $2545F491, $2545F491, $2545F491);
+  V_LANE: array[0..15] of LongWord = ($00000000, $00000001, $00000002, $00000003, $00000004, $00000005, $00000006, $00000007, $00000008, $00000009, $0000000A, $0000000B, $0000000C, $0000000D, $0000000E, $0000000F);
+
+
+{ nu[j] := ln(upper half) - ln(lower half) for the nine pixel predictions;
+  pk: 17 prefix sums each. Baseline x86-64 only. }
+procedure NuSplitAsm(pk: PLongInt; lo, me, hi: LongInt; nu: PLongInt); assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  push rsi
+  mov rax, [rsp + 56]           { nu, the fifth argument }
+  mov rdi, rcx
+  mov rsi, rdx
+  mov rdx, r8
+  mov rcx, r9
+  mov r8, rax
+{$endif}
+  push rbx
+  push rbp
+  lea r10, [rip + T_LN]
+  movsxd rsi, esi
+  movsxd rdx, edx
+  movsxd r11, ecx
+  mov ebp, 9
+@loop:
+  mov eax, [rdi + r11 * 4]
+  mov r9d, [rdi + rdx * 4]
+  sub eax, r9d                  { upper mass }
+  sub r9d, [rdi + rsi * 4]      { lower mass }
+  { lnq8 of eax and r9d; a mass of 0 cannot happen (every T_EXP is >= 1) }
+  bsr ebx, eax
+  mov ecx, 31
+  sub ecx, ebx
+  shl eax, cl
+  shr eax, 23
+  and eax, 255
+  imul ebx, ebx, 45426
+  shr ebx, 8
+  movzx eax, word ptr [r10 + rax * 2]
+  add eax, ebx
+  bsr ebx, r9d
+  mov ecx, 31
+  sub ecx, ebx
+  shl r9d, cl
+  shr r9d, 23
+  and r9d, 255
+  imul ebx, ebx, 45426
+  shr ebx, 8
+  movzx r9d, word ptr [r10 + r9 * 2]
+  add r9d, ebx
+  sub eax, r9d
+  mov ecx, -2047
+  cmp eax, ecx
+  cmovl eax, ecx
+  mov ecx, 2047
+  cmp eax, ecx
+  cmovg eax, ecx
+  mov [r8], eax
+  add r8, 4
+  add rdi, 68
+  dec ebp
+  jnz @loop
+  pop rbp
+  pop rbx
+{$ifdef WINDOWS}
+  pop rsi
+  pop rdi
+{$endif}
+end;
+
+{ the middle limit of an endpoint's tree node, for the predictions in use
+  (mu >= 0). e: ctr 0, inv 48, lower 96, upper 144, middle 192 (CDF, Q20),
+  mu 240 }
+procedure NuMidAsm(e: PEndp; me: LongInt; nu: PLongInt); assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  push rsi
+  mov rdi, rcx
+  mov rsi, rdx
+  mov rdx, r8
+{$endif}
+  push rbx
+  push rbp
+  lea r10, [rip + T_LN]
+  lea r11, [rip + T_SQ]
+  shl esi, 8                    { me * 256 }
+  xor r9d, r9d
+@loop:
+  xor eax, eax
+  cmp dword ptr [rdi + r9 * 4 + 240], 0
+  jl @store
+  mov eax, esi
+  sub eax, [rdi + r9 * 4]
+  movsxd rax, eax
+  movsxd rcx, dword ptr [rdi + r9 * 4 + 48]
+  imul rax, rcx
+  sar rax, 14
+  mov rcx, -3072
+  cmp rax, rcx
+  cmovl rax, rcx
+  mov rcx, 3071
+  cmp rax, rcx
+  cmovg rax, rcx
+  { squash20 takes a 32-bit value: the shifted product fits it }
+  mov r8d, [r11 + rax * 4 + 12288]
+  mov [rdi + r9 * 4 + 192], r8d
+  mov eax, [rdi + r9 * 4 + 144]
+  sub eax, r8d
+  add eax, 10                   { upper }
+  sub r8d, [rdi + r9 * 4 + 96]
+  add r8d, 10                   { lower }
+  bsr ebx, eax
+  mov ecx, 31
+  sub ecx, ebx
+  shl eax, cl
+  shr eax, 23
+  and eax, 255
+  imul ebx, ebx, 45426
+  shr ebx, 8
+  movzx eax, word ptr [r10 + rax * 2]
+  add eax, ebx
+  bsr ebx, r8d
+  mov ecx, 31
+  sub ecx, ebx
+  shl r8d, cl
+  shr r8d, 23
+  and r8d, 255
+  imul ebx, ebx, 45426
+  shr ebx, 8
+  movzx r8d, word ptr [r10 + r8 * 2]
+  add r8d, ebx
+  sub eax, r8d
+  mov ecx, -1946
+  cmp eax, ecx
+  cmovl eax, ecx
+  mov ecx, 1946
+  cmp eax, ecx
+  cmovg eax, ecx
+@store:
+  mov [rdx + r9 * 4], eax
+  inc r9d
+  cmp r9d, 11
+  jl @loop
+  pop rbp
+  pop rbx
+{$ifdef WINDOWS}
+  pop rsi
+  pop rdi
+{$endif}
+end;
+
+{ the twelve buckets of a field: base[i] = i shl tlog + ((Hsh(kk[i],
+  Hsh(salt, i)) * M) shr (32 - tlog)) and mask. sk = salt * $9E3779B1.
+  kk[0..15] are read; base gets 16 entries, the first 12 used }
+procedure BucketsAvx2(kk, base: PLongWord; sk, tlog, mask: LongWord); assembler; nostackframe;
+asm
+{$ifdef WINDOWS}
+  push rdi
+  push rsi
+  mov eax, [rsp + 56]
+  mov rdi, rcx
+  mov rsi, rdx
+  mov rdx, r8
+  mov rcx, r9
+  mov r8d, eax
+{$endif}
+  vmovd xmm0, edx
+  vpbroadcastd ymm0, xmm0       { salt part }
+  vmovd xmm1, r8d
+  vpbroadcastd ymm1, xmm1       { mask }
+  vmovd xmm2, ecx               { tlog }
+  mov eax, 32
+  sub eax, ecx
+  vmovd xmm3, eax               { 32 - tlog }
+  xor eax, eax
+@loop:
+  lea r10, [rip + V_HSALT]
+  vpxor ymm4, ymm0, [r10 + rax]
+  vpsrld ymm5, ymm4, 15
+  vpxor ymm4, ymm4, ymm5        { Hsh(salt, i) }
+  vpaddd ymm4, ymm4, [rip + V_HADD]
+  vpmulld ymm4, ymm4, [rip + V_HMUL2]
+  vmovdqu ymm5, [rdi + rax]
+  vpmulld ymm5, ymm5, [rip + V_HMUL1]
+  vpxor ymm4, ymm4, ymm5
+  vpsrld ymm5, ymm4, 15
+  vpxor ymm4, ymm4, ymm5
+  vpmulld ymm4, ymm4, [rip + V_HMUL3]
+  vpsrld ymm4, ymm4, xmm3
+  vpand ymm4, ymm4, ymm1
+  lea r10, [rip + V_LANE]
+  vmovdqu ymm5, [r10 + rax]
+  vpslld ymm5, ymm5, xmm2
+  vpaddd ymm4, ymm4, ymm5
+  vmovdqu [rsi + rax], ymm4
+  add eax, 32
+  cmp eax, 64
+  jl @loop
+  vzeroupper
 {$ifdef WINDOWS}
   pop rsi
   pop rdi
@@ -690,6 +1438,14 @@ end;
 procedure SetBuckets(s: PState; nk: LongInt; salt, size: LongWord);
 var i: LongInt; h, o, k: LongWord;
 begin
+  {$ifdef PTA_SSE2}
+  if s^.avx2 then begin
+    for i := nk to 15 do s^.kk[i] := 0;
+    BucketsAvx2(@s^.kk[0], @s^.base[0], LongWord(salt * LongWord($9E3779B1)), s^.tlog, not (size - 1));
+    for i := 0 to cNC - 1 do Prefetch(s^.tab[s^.base[i]]);
+    Exit;
+  end;
+  {$endif}
   for i := 0 to cNC - 1 do begin
     if i < nk then k := s^.kk[i] else k := 0;
     h := LongWord(Hsh(k, Hsh(salt, LongWord(i))) * LongWord($2545F491));
@@ -702,47 +1458,48 @@ end;
 
 function CodeBit(s: PState; y: LongInt; node, s0, s1, s2, sf: LongWord): LongInt;
 var
-  slot: array[0..cNC - 1] of Pointer;
-  wp: array[0..cNS - 1] of PLongInt;
-  d, q: array[0..cNS - 1] of LongInt;
-  inp: PSmallInt;
+  b: PBit;
+  q: array[0..cNS - 1] of LongInt;
   fw: PLongInt;
   wn: PWord;
-  k, p, dot, z, t, err, ue: LongInt;
+  k, p, dot, z, t, err: LongInt;
   n, lr, pr: LongWord;
-  simd: Boolean;
 begin
-  inp := @s^.inp[0];
-  simd := s^.simd;
-  for k := 0 to cNN - 1 do inp[cNC + k] := SmallInt(s^.nu[k]);
-  inp[cNI - 1] := 77;
-  wp[0] := @s^.w[0][s0 * cNI];
-  wp[1] := @s^.w[1][s1 * cNI];
-  wp[2] := @s^.w[2][s2 * cNI];
+  b := @s^.bit;
+  b^.wp[0] := @s^.w[0][s0 * cNI];
+  b^.wp[1] := @s^.w[1][s1 * cNI];
+  b^.wp[2] := @s^.w[2][s2 * cNI];
+  fw := @s^.fw[sf, 0];
+  b^.fw := fw;
   {$ifdef PTA_SSE2}
-  if simd then begin
-    CtrGatherAsm(s^.tab + node, @s^.base[0], inp, @slot[0]);
-    for k := 0 to cNS - 1 do d[k] := MixDotSse2(wp[k], inp);
-  end else
+  if s^.avx2 then
+    p := PredictAvx2(b, s^.tab + node, @s^.base[0], @s^.nu[0])
+  else
   {$endif}
   begin
-    CtrGatherPlain(s^.tab + node, @s^.base[0], inp, @slot[0]);
-    for k := 0 to cNS - 1 do d[k] := MixDotPlain(wp[k], inp);
+    for k := 0 to cNN do b^.inp[cNC + k] := SmallInt(s^.nu[k]);
+    {$ifdef PTA_SSE2}
+    if s^.simd then begin
+      CtrGatherAsm(s^.tab + node, @s^.base[0], @b^.inp[0], @b^.slot[0]);
+      for k := 0 to cNS - 1 do b^.d[k] := MixDotSse2(b^.wp[k], @b^.inp[0]);
+    end else
+    {$endif}
+    begin
+      CtrGatherPlain(s^.tab + node, @s^.base[0], @b^.inp[0], @b^.slot[0]);
+      for k := 0 to cNS - 1 do b^.d[k] := MixDotPlain(b^.wp[k], @b^.inp[0]);
+    end;
+    for k := 0 to cNS - 1 do b^.d[k] := iclamp(SarLongint(b^.d[k], 10), -3071, 3071);
+    dot := fw[0] * b^.d[0] + fw[1] * b^.d[1] + fw[2] * b^.d[2];
+    z := iclamp(SarLongint(dot, 16), -3071, 3071);
+    p := LongInt(T_SQ[z + 3072] shr 4);
   end;
-  for k := 0 to cNS - 1 do begin
-    d[k] := iclamp(SarLongint(d[k], 10), -3071, 3071);
-    q[k] := LongInt(T_SQ[d[k] + 3072] shr 4);
-  end;
-  fw := @s^.fw[sf, 0];
-  dot := fw[0] * d[0] + fw[1] * d[1] + fw[2] * d[2];
-  z := iclamp(SarLongint(dot, 16), -3071, 3071);
-  p := LongInt(T_SQ[z + 3072] shr 4);
+  for k := 0 to cNS - 1 do q[k] := LongInt(T_SQ[b^.d[k] + 3072] shr 4);
   pr := LongWord(iclamp(p, 24, 65512));
   y := AcCode(s, y, pr);
   t := y shl 16;
   { mixers }
   err := t - p;
-  for k := 0 to cNS - 1 do fw[k] := iclamp(fw[k] + SarLongint(d[k] * err + 65536, 17), -131072, 131072);
+  for k := 0 to cNS - 1 do fw[k] := iclamp(fw[k] + SarLongint(b^.d[k] * err + 65536, 17), -131072, 131072);
   wn := @s^.wn[0, s0];
   for k := 0 to cNS - 1 do begin
     case k of
@@ -751,21 +1508,21 @@ begin
     end;
     n := wn^;
     if n < 65535 then wn^ := Word(n + 1);
-    { unsigned: a 32-bit division }
-    lr := LongWord(LR_BASE) + LongWord(LR_BOOST * 64) div LongWord((n shr 2) + 64);
-    ue := iclamp(SarLongint((t - q[k]) * LongInt(lr) + 2048, 12), -32767, 32767);
-    {$ifdef PTA_SSE2}
-    if simd then MixUpdateSse2(wp[k], inp, ue)
-    else
-    {$endif}
-      MixUpdatePlain(wp[k], inp, ue);
+    lr := T_LR[n shr 2];
+    b^.ue[k] := iclamp(SarLongint((t - q[k]) * LongInt(lr) + 2048, 12), -32767, 32767);
   end;
-  { counters }
   {$ifdef PTA_SSE2}
-  if simd then CtrUpdateAsm(@slot[0], y)
-  else
+  if s^.avx2 then
+    UpdateAvx2(b, y)
+  else if s^.simd then begin
+    for k := 0 to cNS - 1 do MixUpdateSse2(b^.wp[k], @b^.inp[0], b^.ue[k]);
+    CtrUpdateAsm(@b^.slot[0], y);
+  end else
   {$endif}
-    CtrUpdatePlain(@slot[0], y);
+  begin
+    for k := 0 to cNS - 1 do MixUpdatePlain(b^.wp[k], @b^.inp[0], b^.ue[k]);
+    CtrUpdatePlain(@b^.slot[0], y);
+  end;
   Result := y;
 end;
 
@@ -920,7 +1677,7 @@ end;
 
 function Pix(l: PLevel; x, y: LongInt): PByte; inline;
 begin
-  Result := l^.img + (SizeInt(y) * l^.bw * 4 + x) * 4;
+  Result := l^.img + (SizeInt(y - l^.base) * l^.bw * 4 + x) * 4;
 end;
 
 { the 2x2 average of the larger level at pixel (x, y) of this one }
@@ -946,37 +1703,44 @@ end;
 function CodeEndpoint(s: PState; v: LongWord; n, mode, ch, e01: LongInt; const mu: TDirect;
                       nk, act: LongInt): LongWord;
 var
-  ctr, inv: TDirect;
+  ep: TEndp;
   sc: PLongInt;
-  tot, i, j, id, lo, me, hi, b, sd, r: LongInt;
+  tot, i, j, id, me, b, sd, r: LongInt;
   node, local, sn: LongWord;
-  a, m, d: LongWord;
+  {$ifndef PTA_SSE2}
+  m: LongWord;
+  {$endif}
 begin
   tot := 1 shl n;
   sc := @s^.esc[mode, e01, ch, 0];
   for j := 0 to cNN - 1 do begin
+    ep.mu[j] := mu[j];
+    { the root's limits are 0 and tot: probabilities 0 and 1 }
+    ep.lower[j] := 0;
+    ep.upper[j] := 1 shl 20;
+    ep.middle[j] := 0;
     if mu[j] < 0 then Continue;
-    ctr[j] := ((mu[j] + 8) * tot) shr 4;                     { Q8 value units }
+    ep.ctr[j] := ((mu[j] + 8) * tot) shr 4;                  { Q8 value units }
     sd := imax((((sc[j] * tot) shr 8) * 154) shr 8, 31);     { 0.6 * spread }
-    inv[j] := LongInt(LongWord(1 shl 22) div LongWord(sd));
+    ep.inv[j] := LongInt(LongWord(1 shl 22) div LongWord(sd));
   end;
   id := mode * 8 + e01 * 4 + ch;
   node := 1;
   local := 1;
   for i := n - 1 downto 0 do begin
-    lo := LongInt(node shl (i + 1)) - tot;
-    me := lo + (1 shl i);
-    hi := lo + (2 shl i);
+    { only the middle limit is new: the outer two are an ancestor's middle }
+    me := LongInt(node shl (i + 1)) - tot + (1 shl i);
+    {$ifdef PTA_SSE2}
+    NuMidAsm(@ep, me, @s^.nu[0]);
+    {$else}
     for j := 0 to cNN - 1 do begin
       s^.nu[j] := 0;
-      if mu[j] < 0 then Continue;
-      a := 0;
-      d := 1 shl 20;
-      if lo <> 0 then a := squash20(LongInt(SarInt64(Int64(lo * 256 - ctr[j]) * inv[j], 14)));
-      m := squash20(LongInt(SarInt64(Int64(me * 256 - ctr[j]) * inv[j], 14)));
-      if hi < tot then d := squash20(LongInt(SarInt64(Int64(hi * 256 - ctr[j]) * inv[j], 14)));
-      s^.nu[j] := iclamp(lnq8(LongWord(d - m + 10)) - lnq8(LongWord(m - a + 10)), -1946, 1946);
+      if ep.mu[j] < 0 then Continue;
+      m := squash20(LongInt(SarInt64(Int64(me * 256 - ep.ctr[j]) * ep.inv[j], 14)));
+      ep.middle[j] := LongInt(m);
+      s^.nu[j] := iclamp(lnq8(LongWord(ep.upper[j]) - m + 10) - lnq8(m - LongWord(ep.lower[j]) + 10), -1946, 1946);
     end;
+    {$endif}
     if ((n - 1 - i) and 3) = 0 then begin
       SetBuckets(s, nk, Hsh(2000 + LongWord((mode * 64 + e01 * 8 + ch) * 8 + (e01 and 1)), node), 16);
       local := 1;
@@ -987,6 +1751,7 @@ begin
                  LongWord((ch * 2 + e01) * 128) + sn,
                  LongWord(1024 + act * 8 + i + ch * 128 + e01 * 512),
                  LongWord(i + Ord(ch = 3) * 8 + e01 * 16));
+    if b <> 0 then ep.lower := ep.middle else ep.upper := ep.middle;
     node := node * 2 + LongWord(b);
     local := local * 2 + LongWord(b);
   end;
@@ -1100,7 +1865,7 @@ begin
   repL := (bl <> nil) and (bl^.mode = mo) and (bl^.rot = b^.rot) and (bl^.part = b^.part);
   repT := (bt <> nil) and (bt^.mode = mo) and (bt^.rot = b^.rot) and (bt^.part = b^.part);
   bx := q.px > 0;
-  by := q.py > 0;
+  by := q.py > s^.top * 4;
   q0 := Pix(cur, q.px, q.py);
   stride := LongInt(cur^.bw) * 16;
   k := @s^.kk[0];
@@ -1212,29 +1977,100 @@ end;
 
 { ---- indices ---- }
 
+{ a pixel as four bytes in a word }
+function Pack4(const v: TFour): LongWord; inline;
+begin
+  Result := LongWord(v[0]) or (LongWord(v[1]) shl 8) or (LongWord(v[2]) shl 16) or (LongWord(v[3]) shl 24);
+end;
+
+{ the nine predictions of every channel, and the linear predictor's features }
+procedure PredPixPlain(x: PPix);
+var
+  c, w1, n1, nw, vNE, ww, nn, m, acc: LongInt;
+  j: LongInt;
+begin
+  for c := 0 to 3 do begin
+    w1 := (x^.w1 shr (8 * c)) and 255;
+    n1 := (x^.n1 shr (8 * c)) and 255;
+    nw := (x^.nw shr (8 * c)) and 255;
+    vNE := (x^.ne shr (8 * c)) and 255;
+    ww := (x^.ww shr (8 * c)) and 255;
+    nn := (x^.nn shr (8 * c)) and 255;
+    x^.pr[0][c] := w1;
+    x^.pr[1][c] := n1;
+    x^.pr[2][c] := (w1 + n1 + 1) shr 1;
+    x^.pr[3][c] := iclamp(w1 + n1 - nw, imin(w1, n1), imax(w1, n1));
+    x^.pr[4][c] := (w1 * 3 + n1 * 2 + nw + vNE * 2 + 4) shr 3;
+    x^.pr[5][c] := iclamp(SarLongint(w1 * 2 - ww + n1 * 2 - nn + 1, 1), 0, 255);
+    if x^.hm <> 0 then begin
+      m := x^.mp[c];
+      x^.pr[6][c] := m;
+      acc := 0;
+      if x^.cl <> 0 then acc := acc + LongInt((x^.left shr (8 * c)) and 255);
+      if x^.cl <> 0 then acc := acc - PLongInt(PByte(x) + 368)[c];
+      if x^.ct <> 0 then acc := acc + LongInt((x^.top shr (8 * c)) and 255);
+      if x^.ct <> 0 then acc := acc - PLongInt(PByte(x) + 384)[c];
+      x^.pr[7][c] := iclamp(m + (acc * x^.scale) div 256, 0, 255);
+      x^.f[0][c] := w1 - m;
+      x^.f[1][c] := n1 - m;
+      x^.f[2][c] := (w1 - x^.mw[c]) and x^.f[2][c];
+      x^.f[3][c] := (n1 - x^.mnb[c]) and x^.f[3][c];
+      x^.f[4][c] := nw - m;
+      x^.f[5][c] := vNE - m;
+    end else begin
+      x^.pr[6][c] := 0;
+      x^.pr[7][c] := 0;
+      m := x^.pr[2][c];
+      x^.f[0][c] := w1 - m;
+      x^.f[1][c] := n1 - m;
+      x^.f[2][c] := nw - m;
+      x^.f[3][c] := vNE - m;
+      x^.f[4][c] := ww - m;
+      x^.f[5][c] := nn - m;
+    end;
+    acc := 0;
+    for j := 0 to 5 do acc := acc + x^.lw[4 * j + c] * x^.f[j][c];
+    x^.pr[8][c] := iclamp(m + SarLongint(acc + 32768, 16), 0, 255);
+  end;
+  for j := 0 to cNP - 1 do
+    for c := 0 to 3 do x^.pr[j][c] := x^.pr[j][c] and x^.act[c];
+end;
+
+procedure AdaptPixPlain(x: PPix; got: PLongInt);
+var c, f, er, norm, sh: LongInt;
+begin
+  for c := 0 to 3 do begin
+    er := got[c] - x^.pr[8][c];
+    norm := 64;
+    for f := 0 to 5 do norm := norm + x^.f[f][c] * x^.f[f][c];
+    sh := ilog(LongWord(norm));
+    for f := 0 to 5 do
+      x^.lw[4 * f + c] := iclamp(x^.lw[4 * f + c] + SarLongint(er * x^.f[f][c] * 1024, sh), -262144, 262144);
+  end;
+end;
+
 procedure CodeIndices(s: PState; b, bl, bt: PBlk; const q: TAround; cur, par: PLevel);
 var
   o: TModeInfo;
-  ca, chl, mw, mnb: TFour;
-  pal: array[0..2, 0..15, 0..3] of SmallInt;
+  ca, chl, got: TFour;
+  pal: array[0..2, 0..15, 0..3] of SmallInt;   { real channel order }
   rng: array[0..2] of LongInt;
-  pr: array[0..cNP - 1] of TFour;
-  lmsf: array[0..3, 0..5] of LongInt;
   ok: array[0..cNP - 1] of Boolean;
   pk: array[0..cNP - 1, 0..16] of LongInt;
   be, dm: array[0..cNP - 1] of LongInt;
   dist: array[0..cNP - 1, 0..15] of LongInt;
+  dof: array[0..cNP - 1] of PLongInt;
   key: array[0..cNP - 1] of Int64;
   found: array[0..1] of LongInt;
   dp: PLongInt;
-  v4: array[0..3] of SmallInt;
   wt: PByte;
   id, idL, idT: PByte;
   cp: PByte;
-  lw, sp: PLongInt;
+  sp: PLongInt;
   k: PLongWord;
-  mo, stride, width, pl, nb, npal, nch, sub, d, t, c, j, i, ix, iy, x, y, nbits, w1, n1, nw, vNE, ww, nn, m, sum,
-  acc, sc, f, pre, lo, me, hi, a, yb, z, target, er, norm, sh, pn: LongInt;
+  px: PPix;
+  mo, stride, width, pl, nb, npal, nch, sub, d, t, c, j, i, ix, iy, x, y, nbits,
+  sc, f, pre, lo, me, hi, a, yb, target, pn: LongInt;
   L1, U1, D1, bm, R, LU, node, tt, nd, h1, h2: LongWord;
   hm, use2, hl, ht, haveNE, anchored: Boolean;
 begin
@@ -1244,6 +2080,10 @@ begin
   stride := LongInt(cur^.bw) * 16;
   width := LongInt(cur^.bw) * 4;
   k := @s^.kk[0];
+  px := @s^.pix;
+  px^.hm := Ord(hm);
+  FillChar(pk, SizeOf(pk), 0);
+  { the block's mip pixel to the left of / above pixel i }
   ca[0] := 0;
   ca[1] := 1;
   ca[2] := 2;
@@ -1280,16 +2120,18 @@ begin
     rng[0] := 0;
     rng[1] := 0;
     rng[2] := 0;
+    FillChar(px^.act, SizeOf(px^.act), 0);
+    for t := 0 to nch - 1 do px^.act[chl[t]] := -1;
     for sub := 0 to o.ns - 1 do begin
       d := 0;
+      for t := 0 to 3 do
+        for j := 0 to npal - 1 do pal[sub, j, t] := 0;
       for t := 0 to nch - 1 do begin
         c := chl[t];
         for j := 0 to npal - 1 do
-          pal[sub, j, t] := SmallInt(((64 - wt[j]) * b^.ec[sub * 2, c] + wt[j] * b^.ec[sub * 2 + 1, c] + 32) shr 6);
+          pal[sub, j, c] := SmallInt(((64 - wt[j]) * b^.ec[sub * 2, c] + wt[j] * b^.ec[sub * 2 + 1, c] + 32) shr 6);
         d := imax(d, Abs(LongInt(b^.ec[sub * 2, c]) - b^.ec[sub * 2 + 1, c]));
       end;
-      for t := nch to 3 do
-        for j := 0 to npal - 1 do pal[sub, j, t] := 0;
       if d = 0 then rng[sub] := 0 else rng[sub] := imin(ilog(LongWord(d) shr 1), 7) + 1;
     end;
     idL := nil;
@@ -1309,70 +2151,59 @@ begin
       if o.ib2 <> 0 then nbits := nb - Ord(i = 0) else nbits := nb - IsAnchor(o.ns, b^.part, i);
       cp := Pix(cur, x, y);
       hl := x > 0;
-      ht := y > 0;
+      ht := y > s^.top * 4;
       haveNE := ht and ((ix < 3) or (iy = 0)) and (x + 1 < width);
-      FillChar(mw, SizeOf(mw), 0);
-      FillChar(mnb, SizeOf(mnb), 0);
-      if hm and hl then MipAt(par, x - 1, y, mw);
-      if hm and ht then MipAt(par, x, y - 1, mnb);
-      for t := 0 to nch - 1 do begin
-        c := chl[t];
-        if hl then w1 := cp[c - 4]
-        else if ht then w1 := cp[c - stride]
-        else if hm then w1 := q.mp[i][c]
-        else w1 := 128;
-        if ht then n1 := cp[c - stride] else n1 := w1;
-        if hl and ht then nw := cp[c - stride - 4] else nw := n1;
-        if haveNE then vNE := cp[c - stride + 4] else vNE := n1;
-        if x > 1 then ww := cp[c - 8] else ww := w1;
-        if y > 1 then nn := cp[c - 2 * stride] else nn := n1;
-        pr[0][t] := w1;
-        pr[1][t] := n1;
-        pr[2][t] := (w1 + n1 + 1) shr 1;
-        pr[3][t] := iclamp(w1 + n1 - nw, imin(w1, n1), imax(w1, n1));
-        pr[4][t] := (w1 * 3 + n1 * 2 + nw + vNE * 2 + 4) shr 3;
-        pr[5][t] := iclamp(SarLongint(w1 * 2 - ww + n1 * 2 - nn + 1, 1), 0, 255);
-        if hm then begin
-          m := q.mp[i][c];
-          pr[6][t] := m;
-          sum := 0;
-          sc := 0;
-          if ix <> 0 then begin
-            sum := sum + cp[c - 4] - q.mp[i - 1][c];
-            Inc(sc);
-          end;
-          if iy <> 0 then begin
-            sum := sum + cp[c - stride] - q.mp[i - 4][c];
-            Inc(sc);
-          end;
-          if sc = 2 then acc := (sum * 90) div 256
-          else if sc <> 0 then acc := (sum * 180) div 256
-          else acc := 0;
-          pr[7][t] := iclamp(m + acc, 0, 255);
-          lmsf[t, 0] := w1 - m;
-          lmsf[t, 1] := n1 - m;
-          if hl then lmsf[t, 2] := w1 - mw[c] else lmsf[t, 2] := 0;
-          if ht then lmsf[t, 3] := n1 - mnb[c] else lmsf[t, 3] := 0;
-          lmsf[t, 4] := nw - m;
-          lmsf[t, 5] := vNE - m;
+      if hl then px^.w1 := PLongWord(cp - 4)^
+      else if ht then px^.w1 := PLongWord(cp - stride)^
+      else if hm then px^.w1 := Pack4(q.mp[i])
+      else px^.w1 := $80808080;
+      if ht then px^.n1 := PLongWord(cp - stride)^ else px^.n1 := px^.w1;
+      if hl and ht then px^.nw := PLongWord(cp - stride - 4)^ else px^.nw := px^.n1;
+      if haveNE then px^.ne := PLongWord(cp - stride + 4)^ else px^.ne := px^.n1;
+      if x > 1 then px^.ww := PLongWord(cp - 8)^ else px^.ww := px^.w1;
+      if y - s^.top * 4 > 1 then px^.nn := PLongWord(cp - 2 * stride)^ else px^.nn := px^.n1;
+      if hm then begin
+        px^.mp := q.mp[i];
+        { f[2] and f[3] hold the masks until PredPix }
+        if hl then begin
+          MipAt(par, x - 1, y, px^.mw);
+          FillChar(px^.f[2], 16, $FF);
         end else begin
-          pr[6][t] := 0;
-          pr[7][t] := 0;
-          m := pr[2][t];
-          lmsf[t, 0] := w1 - m;
-          lmsf[t, 1] := n1 - m;
-          lmsf[t, 2] := nw - m;
-          lmsf[t, 3] := vNE - m;
-          lmsf[t, 4] := ww - m;
-          lmsf[t, 5] := nn - m;
+          FillChar(px^.mw, 16, 0);
+          FillChar(px^.f[2], 16, 0);
         end;
-        { the adaptive linear predictor }
-        lw := @s^.lms[Ord(hm), c, (x and 1) + 2 * (y and 1), 0];
-        acc := lw[0] * lmsf[t, 0] + lw[1] * lmsf[t, 1] + lw[2] * lmsf[t, 2]
-             + lw[3] * lmsf[t, 3] + lw[4] * lmsf[t, 4] + lw[5] * lmsf[t, 5];
-        if hm then m := q.mp[i][c] else m := pr[2][t];
-        pr[8][t] := iclamp(m + SarLongint(acc + 32768, 16), 0, 255);
+        if ht then begin
+          MipAt(par, x, y - 1, px^.mnb);
+          FillChar(px^.f[3], 16, $FF);
+        end else begin
+          FillChar(px^.mnb, 16, 0);
+          FillChar(px^.f[3], 16, 0);
+        end;
+        sc := 0;
+        px^.cl := 0;
+        px^.ct := 0;
+        if ix <> 0 then begin
+          px^.cl := -1;
+          px^.left := PLongWord(cp - 4)^;
+          px^.mpl := q.mp[i - 1];
+          Inc(sc);
+        end;
+        if iy <> 0 then begin
+          px^.ct := -1;
+          px^.top := PLongWord(cp - stride)^;
+          px^.mpt := q.mp[i - 4];
+          Inc(sc);
+        end;
+        if sc = 2 then px^.scale := 90
+        else if sc <> 0 then px^.scale := 180
+        else px^.scale := 0;
       end;
+      px^.lw := @s^.lms[Ord(hm), (x and 1) + 2 * (y and 1), 0, 0];
+      {$ifdef PTA_SSE2}
+      if s^.avx2 then PredPixAvx2(px)
+      else
+      {$endif}
+        PredPixPlain(px);
       for j := 0 to cNP - 1 do ok[j] := True;
       if not hm then begin
         ok[6] := False;
@@ -1384,12 +2215,8 @@ begin
         be[j] := 0;
         dm[j] := 0;
         if not ok[j] then Continue;
-        v4[0] := 0;
-        v4[1] := 0;
-        v4[2] := 0;
-        v4[3] := 0;
-        for t := 0 to nch - 1 do v4[t] := SmallInt(pr[j][t]);
-        key[j] := PInt64(@v4[0])^;
+        key[j] := Int64(QWord(LongWord(px^.pr[j][0]) or (LongWord(px^.pr[j][1]) shl 16))
+          or (QWord(LongWord(px^.pr[j][2]) or (LongWord(px^.pr[j][3]) shl 16)) shl 32));
         { predictors that agree have the same distances: do them once }
         f := 0;
         while (f < j) and not (ok[f] and (key[f] = key[j])) do Inc(f);
@@ -1401,17 +2228,18 @@ begin
           dp := @dist[j, 0];
           {$ifdef PTA_SSE2}
           if s^.simd then begin
-            DistSse2(@pal[sub, 0, 0], npal, @v4[0], dp);
+            DistSse2(@pal[sub, 0, 0], npal, @key[j], dp);
             SqrtMinAsm(dp, npal, @found[0]);
           end else
           {$endif}
           begin
-            DistPlain(@pal[sub, 0, 0], npal, @v4[0], dp);
+            DistPlain(@pal[sub, 0, 0], npal, @key[j], dp);
             SqrtMinPlain(dp, npal, @found[0]);
           end;
           dm[j] := found[0];
           be[j] := found[1];
         end;
+        dof[j] := dp;
         found[0] := dm[j];
         found[1] := LongInt(LongWord(683 shl 10) div LongWord(imax(sp[j], 64)));
         {$ifdef PTA_SSE2}
@@ -1455,13 +2283,22 @@ begin
         lo := pre;
         me := lo + (1 shl f);
         hi := lo + (2 shl f);
-        for j := 0 to cNN - 1 do s^.nu[j] := 0;
+        for j := cNP to cNN - 1 do s^.nu[j] := 0;
+        {$ifdef PTA_SSE2}
+        NuSplitAsm(@pk[0, 0], lo, me, hi, @s^.nu[0]);
+        if not hm then begin
+          s^.nu[6] := 0;
+          s^.nu[7] := 0;
+        end;
+        {$else}
         for j := 0 to cNP - 1 do begin
+          s^.nu[j] := 0;
           if not ok[j] then Continue;
           a := pk[j, me] - pk[j, lo];
           d := pk[j, hi] - pk[j, me];
           s^.nu[j] := iclamp(lnq8(LongWord(d)) - lnq8(LongWord(a)), -2047, 2047);
         end;
+        {$endif}
         if anchored then nd := node + 16 else nd := node;
         yb := CodeBit(s, (id[i] shr f) and 1, node,
                       tt * 32 + (nd and 31),
@@ -1472,30 +2309,93 @@ begin
         pre := pre + (yb shl f);
       end;
       id[i] := Byte(pre);
-      for t := 0 to nch - 1 do cp[chl[t]] := Byte(pal[sub, pre, t]);
-      { adapt the predictors to the decoded pixel }
+      for t := 0 to 3 do got[t] := pal[sub, pre, t];
+      for t := 0 to nch - 1 do cp[chl[t]] := Byte(got[chl[t]]);
+      { adapt the predictors to the decoded pixel; dof[j][pre] is already the
+        distance of prediction j to it }
       for j := 0 to cNP - 1 do begin
         if not ok[j] then Continue;
-        d := 0;
-        for t := 0 to nch - 1 do begin
-          z := pal[sub, pre, t] - pr[j][t];
-          d := d + z * z;
-        end;
-        target := (sqrtq4(d) - SarLongint(dm[j], 1)) * 16;
-        sp := @s^.se[mo, sc, j];
+        target := (dof[j][pre] - SarLongint(dm[j], 1)) * 16;
+        sp := @s^.se[mo, rng[sub] * 8 + imin(7, q.act and 7), j];
         sp^ := sp^ + SarLongint((target - sp^) * 5, 8);
       end;
-      for t := 0 to nch - 1 do begin
-        c := chl[t];
-        lw := @s^.lms[Ord(hm), c, (x and 1) + 2 * (y and 1), 0];
-        er := pal[sub, pre, t] - pr[8][t];
-        norm := 64;
-        for f := 0 to 5 do norm := norm + lmsf[t, f] * lmsf[t, f];
-        sh := ilog(LongWord(norm));
-        for f := 0 to 5 do lw[f] := iclamp(lw[f] + SarLongint(er * lmsf[t, f] * 1024, sh), -262144, 262144);
+      {$ifdef PTA_SSE2}
+      if s^.avx2 then AdaptPixAvx2(px, @got[0])
+      else
+      {$endif}
+        AdaptPixPlain(px, @got[0]);
+    end;
+  end;
+end;
+
+{ ---- the pixels of a coded block ---- }
+
+{ the sixteen pixels of the block `src` at (x, y) of l, as coding it leaves
+  them; its mode byte (mode * 4 + rotation, 32 for the reserved one) }
+function PaintBlock(l: PLevel; src: PByte; x, y: LongInt): Byte;
+var
+  b: TBlk;
+  o: TModeInfo;
+  ca: TFour;
+  wt: PByte;
+  p: PByte;
+  i, pl, pn, nb, sub, t, c, nch, first, w, ix: LongInt;
+  use2: Boolean;
+begin
+  ParseBlk(src, @b);
+  if b.mode = 8 then begin
+    for i := 0 to 3 do FillChar(Pix(l, x, y + i)^, 16, 0);
+    Exit(32);
+  end;
+  o := MD[b.mode];
+  ExpandBlk(@b);
+  ca[0] := 0; ca[1] := 1; ca[2] := 2; ca[3] := 3;
+  if b.rot <> 0 then begin
+    ca[b.rot - 1] := 3;
+    ca[3] := b.rot - 1;
+  end;
+  if o.ib2 <> 0 then pn := 2 else pn := 1;
+  for pl := 0 to pn - 1 do begin
+    nb := o.ib;
+    if o.ib2 <> 0 then begin
+      if (pl = 0) = (b.isel <> 0) then nb := o.ib2;
+    end;
+    use2 := (o.ib2 <> 0) and ((pl = 0) = (b.isel = 1));
+    if nb = 2 then wt := @WT2[0]
+    else if nb = 3 then wt := @WT3[0]
+    else wt := @WT4[0];
+    first := 0;
+    if o.ib2 = 0 then nch := 4
+    else if pl = 0 then nch := 3
+    else begin
+      first := 3;
+      nch := 1;
+    end;
+    for i := 0 to 15 do begin
+      sub := SubsetOf(o.ns, b.part, i);
+      if use2 then ix := b.i2[i] else ix := b.i1[i];
+      w := wt[ix];
+      p := Pix(l, x + (i and 3), y + (i shr 2));
+      for t := first to first + nch - 1 do begin
+        c := ca[t];
+        p[c] := Byte(((64 - w) * b.ec[sub * 2, c] + w * b.ec[sub * 2 + 1, c] + 32) shr 6);
       end;
     end;
   end;
+  Result := Byte(b.mode * 4 + b.rot);
+end;
+
+{ the parent window for block row `by`: parent block rows 2by-1 .. 2by+1,
+  none before 2 * top (another stripe's) }
+procedure PaintParent(s: PState; data: PByte; by: LongInt);
+var r, bx: LongInt; par: PLevel;
+begin
+  par := @s^.par;
+  par^.base := (2 * by - 1) * 4;
+  for r := imax(2 * by - 1, 2 * s^.top) to imin(2 * by + 1, LongInt(par^.bh) - 1) do
+    for bx := 0 to LongInt(par^.bw) - 1 do
+      par^.mr[SizeInt(r - (2 * by - 1)) * par^.bw + bx] :=
+        PaintBlock(par, data + (SizeInt(r) * par^.bw + bx) * 16, bx * 4, r * 4);
 end;
 
 { ---- one level ---- }
@@ -1512,7 +2412,7 @@ begin
   for j := 0 to 3 do Move(Pix(cur, fromX, fromY + j)^, Pix(cur, x, y + j)^, 16);
 end;
 
-procedure Surroundings(cur, par: PLevel; x, y: LongInt; var q: TAround);
+procedure Surroundings(cur, par: PLevel; x, y, ytop: LongInt; var q: TAround);
 var
   sum: TFour;
   p: PByte;
@@ -1533,7 +2433,7 @@ begin
   end;
   for i := 0 to 7 do begin
     if i < 4 then begin
-      if y = 0 then Continue;
+      if y = ytop then Continue;
       p := Pix(cur, x + i, y - 1);
     end else begin
       if x = 0 then Continue;
@@ -1571,7 +2471,9 @@ begin
   if par <> nil then q.opa := q.mmin[3] = 255 else q.opa := q.bmin[3] = 255;
 end;
 
-function CodeLevel(s: PState; l: LongInt; data: PByte): Boolean;
+{ block rows by0 .. by1 - 1 of a level. data: the level's blocks; pdata: its
+  parent's, nil for level 0 }
+function CodeLevel(s: PState; data, pdata: PByte; by0, by1: LongInt): Boolean;
 var
   cur, par: PLevel;
   b, bl, bt, btl, btr, bll, same: PBlk;
@@ -1584,15 +2486,21 @@ var
   n: SizeUInt;
   pmr, st, mm, ao, mL, mT, mLT, m, mo, pLeft, pTop, rL, rT, me, prev, opb, npb, h1, h2: LongWord;
 begin
-  cur := @s^.lv[l];
+  cur := @s^.cur;
   par := nil;
-  if l <> 0 then par := @s^.lv[l - 1];
+  if pdata <> nil then par := @s^.par;
+  s^.top := by0;
   bw := cur^.bw;
   bh := cur^.bh;
   k := @s^.kk[0];
-  for by := 0 to bh - 1 do begin
+  for by := by0 to by1 - 1 do begin
     { an encoder that no longer fits stops here; the output is dropped }
     if s^.full then Exit(True);
+    { the block row above moves to the top half of the window }
+    if by > by0 then
+      Move((cur^.img + SizeUInt(bw) * 64)^, cur^.img^, SizeUInt(bw) * 64);
+    cur^.base := (by - 1) * 4;
+    if par <> nil then PaintParent(s, pdata, by);
     for bx := 0 to bw - 1 do begin
       n := SizeUInt(by) * SizeUInt(bw) + SizeUInt(bx);
       b := RingAt(s, n);
@@ -1602,9 +2510,9 @@ begin
       btr := nil;
       bll := nil;
       if bx <> 0 then bl := RingAt(s, n - 1);
-      if by <> 0 then bt := RingAt(s, n - SizeUInt(bw));
-      if (bx <> 0) and (by <> 0) then btl := RingAt(s, n - SizeUInt(bw) - 1);
-      if (by <> 0) and (bx + 1 < bw) then btr := RingAt(s, n - SizeUInt(bw) + 1);
+      if by <> by0 then bt := RingAt(s, n - SizeUInt(bw));
+      if (bx <> 0) and (by <> by0) then btl := RingAt(s, n - SizeUInt(bw) - 1);
+      if (by <> by0) and (bx + 1 < bw) then btr := RingAt(s, n - SizeUInt(bw) + 1);
       if bx > 1 then bll := RingAt(s, n - 2);
       dat := data + n * 16;
       if s^.dec then FillChar(b^, SizeOf(TBlk), 0) else ParseBlk(dat, b);
@@ -1614,7 +2522,7 @@ begin
       if par <> nil then begin
         px := imin(bx * 2, LongInt(par^.bw) - 1);
         py := imin(by * 2, LongInt(par^.bh) - 1);
-        pmr := LongWord(par^.mr[SizeUInt(py) * par^.bw + SizeUInt(px)]) + 1;
+        pmr := LongWord(par^.mr[SizeInt(py - (2 * by - 1)) * par^.bw + px]) + 1;
       end;
       { the whole block equal to the left or the top one }
       same := nil;
@@ -1651,11 +2559,10 @@ begin
           b^.rep := 2;
           CopyPixels(cur, x, y - 4, x, y);
         end;
-        if b^.mode < 8 then cur^.mr[n] := Byte(b^.mode * 4 + b^.rot) else cur^.mr[n] := 32;
         if s^.dec then PackBlk(dat, b);
         Continue;
       end;
-      Surroundings(cur, par, x, y, q);
+      Surroundings(cur, par, x, y, by0 * 4, q);
       ao := Hsh(LongWord(q.act), LongWord(Ord(q.opa)));
       if bl <> nil then mL := bl^.mode else mL := 8;
       if bt <> nil then mT := bt^.mode else mT := 8;
@@ -1690,7 +2597,6 @@ begin
           dp := Pix(cur, x, y + i);
           FillChar(dp^, 16, 0);
         end;
-        cur^.mr[n] := 32;
         if s^.dec then PackBlk(dat, b);
         Continue;
       end;
@@ -1750,7 +2656,6 @@ begin
       end;
       ExpandBlk(b);
       CodeIndices(s, b, bl, bt, q, cur, par);
-      cur^.mr[n] := Byte(b^.mode * 4 + b^.rot);
       if s^.dec then begin
         PackBlk(dat, b);
         Move(dat^, b^.raw[0], 16);
@@ -1798,44 +2703,126 @@ begin
   Result := TotalBlocks(width, height, mips) * 16;
 end;
 
-function PtamWorkspace(width, height: LongWord; mips: Integer): QWord;
-var n: QWord;
+{ ---- the segments ---- }
+
+type
+  TSeg = record
+    stripes: LongInt;      { stripes of the texture }
+    h: LongInt;            { block rows of level 0 a stripe has }
+    lo, hi: LongInt;       { the levels of the segment }
+    stripe: LongInt;       { which stripe; -1: all the rows of its levels }
+  end;
+
+procedure SegOf(width, height: LongWord; mips: Integer; seg: LongInt; out g: TSeg);
+var bw, bh: LongWord; last: LongInt;
 begin
-  n := TotalBlocks(width, height, mips);
-  Result := Align8(SizeOf(TState)) + Align8((QWord(cNC) shl TabLog(n)) * 4)
-    + Align8((QWord(LevelBlocks(width, 0)) + 2) * SizeOf(TBlk)) + Align8(n * 64) + Align8(n);
+  bw := LevelBlocks(width, 0);
+  bh := LevelBlocks(height, 0);
+  g.h := 8;
+  while QWord(g.h) * bw < SEG_BLOCKS do g.h := g.h * 2;
+  g.stripes := LongInt((bh + LongWord(g.h) - 1) div LongWord(g.h));
+  g.lo := 0;
+  g.hi := mips - 1;
+  g.stripe := -1;
+  if g.stripes <= 1 then Exit;
+  { the last level a stripe has a row of }
+  last := 0;
+  while ((g.h shr (last + 1)) > 0) and (last + 1 < mips) do Inc(last);
+  if seg < g.stripes then begin
+    g.stripe := seg;
+    g.hi := last;
+  end else
+    g.lo := last + 1;
 end;
 
-function InitState(width, height: LongWord; mips: Integer; ws: Pointer; simd: Boolean): PState;
+{ block rows of level l in the segment }
+procedure SegRows(const g: TSeg; height: LongWord; l: LongInt; out r0, r1: LongInt);
+var bh, step: LongInt;
+begin
+  bh := LongInt(LevelBlocks(height, l));
+  r0 := 0;
+  r1 := bh;
+  if g.stripe < 0 then Exit;
+  step := g.h shr l;
+  r0 := imin(g.stripe * step, bh);
+  r1 := imin((g.stripe + 1) * step, bh);
+end;
+
+function PtamStripes(width, height: LongWord; mips: Integer): LongInt;
+var g: TSeg;
+begin
+  SegOf(width, height, mips, 0, g);
+  Result := imax(g.stripes, 1);
+end;
+
+function PtamSegments(width, height: LongWord; mips: Integer): LongInt;
+var g: TSeg;
+begin
+  SegOf(width, height, mips, 0, g);
+  if g.stripes <= 1 then Exit(1);
+  Result := g.stripes;
+  if g.hi < mips - 1 then Inc(Result);
+end;
+
+function SegBlocks(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+var g: TSeg; l, r0, r1: LongInt;
+begin
+  SegOf(width, height, mips, seg, g);
+  Result := 0;
+  for l := g.lo to g.hi do begin
+    SegRows(g, height, l, r0, r1);
+    Result := Result + QWord(r1 - r0) * LevelBlocks(width, l);
+  end;
+end;
+
+function PtamSegBytes(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+begin
+  Result := SegBlocks(width, height, mips, seg) * 16;
+end;
+
+{ the widths, in blocks, of the segment's two windows }
+procedure SegWidths(width, height: LongWord; mips: Integer; seg: LongInt; out bw, pbw: LongWord);
+var g: TSeg;
+begin
+  SegOf(width, height, mips, seg, g);
+  bw := LevelBlocks(width, g.lo);
+  if g.lo > 0 then pbw := LevelBlocks(width, g.lo - 1) else pbw := bw;
+end;
+
+function PtamSegWorkspace(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+var bw, pbw: LongWord;
+begin
+  SegWidths(width, height, mips, seg, bw, pbw);
+  Result := Align8(SizeOf(TState)) + Align8((QWord(cNC) shl TabLog(SegBlocks(width, height, mips, seg))) * 4)
+    + Align8((QWord(bw) + 2) * SizeOf(TBlk)) + Align8(QWord(bw) * 16 * CUR_ROWS)
+    + Align8(QWord(pbw) * 16 * PAR_ROWS) + Align8(QWord(pbw) * (PAR_ROWS div 4));
+end;
+
+function InitState(width, height: LongWord; mips: Integer; seg: LongInt; ws: Pointer; kern: LongInt): PState;
 var
   s: PState;
-  m, img, mr: PByte;
-  n: QWord;
-  a, b, c, d, i, l: LongInt;
-  v: PLevel;
+  m: PByte;
+  bw, pbw: LongWord;
+  a, b, c, d, i: LongInt;
 begin
-  FillChar(ws^, PtamWorkspace(width, height, mips), 0);
+  FillChar(ws^, PtamSegWorkspace(width, height, mips, seg), 0);
+  SegWidths(width, height, mips, seg, bw, pbw);
   s := PState(ws);
   m := PByte(ws) + Align8(SizeOf(TState));
-  n := TotalBlocks(width, height, mips);
-  s^.simd := simd;
-  s^.tlog := TabLog(n);
+  s^.simd := kern >= PTAM_SSE2;
+  s^.avx2 := kern >= PTAM_AVX2;
+  s^.nu[cNN] := 77;
+  s^.tlog := TabLog(SegBlocks(width, height, mips, seg));
   s^.tab := PLongWord(m);
   m := m + Align8((QWord(cNC) shl s^.tlog) * 4);
   s^.ring := PBlk(m);
-  s^.ringn := LevelBlocks(width, 0) + 2;
+  s^.ringn := bw + 2;
   m := m + Align8(QWord(s^.ringn) * SizeOf(TBlk));
-  img := m;
-  mr := m + Align8(n * 64);
-  for l := 0 to mips - 1 do begin
-    v := @s^.lv[l];
-    v^.bw := LevelBlocks(width, l);
-    v^.bh := LevelBlocks(height, l);
-    v^.img := img;
-    v^.mr := mr;
-    img := img + SizeUInt(v^.bw) * v^.bh * 64;
-    mr := mr + SizeUInt(v^.bw) * v^.bh;
-  end;
+  s^.cur.img := m;
+  m := m + Align8(QWord(bw) * 16 * CUR_ROWS);
+  s^.par.img := m;
+  m := m + Align8(QWord(pbw) * 16 * PAR_ROWS);
+  s^.par.mr := m;
   for a := 0 to cNS - 1 do
     for i := 0 to cNWSET * cNI - 1 do s^.w[a, i] := 7864;
   for i := 0 to cNSF - 1 do
@@ -1852,26 +2839,41 @@ begin
   Result := s;
 end;
 
-procedure Run(s: PState; mips: Integer; data: PByte);
-var l: Integer; at: SizeUInt;
+procedure Run(s: PState; width, height: LongWord; mips: Integer; seg: LongInt; data: PByte);
+var g: TSeg; l, r0, r1: LongInt; at, prev: SizeUInt; pdata: PByte;
 begin
+  SegOf(width, height, mips, seg, g);
   at := 0;
-  for l := 0 to mips - 1 do begin
-    if not CodeLevel(s, l, data + at) then Exit;
-    at := at + SizeUInt(s^.lv[l].bw) * s^.lv[l].bh * 16;
-    if s^.full then Exit;
+  prev := 0;
+  for l := 0 to g.hi do begin
+    if l >= g.lo then begin
+      SegRows(g, height, l, r0, r1);
+      s^.cur.bw := LevelBlocks(width, l);
+      s^.cur.bh := LevelBlocks(height, l);
+      pdata := nil;
+      if l > 0 then begin
+        s^.par.bw := LevelBlocks(width, l - 1);
+        s^.par.bh := LevelBlocks(height, l - 1);
+        pdata := data + prev;
+      end;
+      if r1 > r0 then
+        if not CodeLevel(s, data + at, pdata, r0, r1) then Exit;
+      if s^.full then Exit;
+    end;
+    prev := at;
+    at := at + SizeUInt(LevelBlocks(width, l)) * LevelBlocks(height, l) * 16;
   end;
 end;
 
-function PtamEncode(width, height: LongWord; mips: Integer; src, dst: PByte; cap: SizeUInt;
-  out len: SizeUInt; ws: Pointer; simd: Boolean): Integer;
+function PtamEncodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src, dst: PByte; cap: SizeUInt;
+  out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
 var s: PState; i: Integer;
 begin
   len := 0;
-  s := InitState(width, height, mips, ws, simd);
+  s := InitState(width, height, mips, seg, ws, kern);
   s^.dst := dst;
   s^.cap := cap;
-  Run(s, mips, src);                  { the encoder only reads the data }
+  Run(s, width, height, mips, seg, src);      { the encoder only reads the data }
   for i := 0 to 3 do begin
     AcPut(s, s^.x1 shr 24);
     s^.x1 := LongWord(s^.x1 shl 8);
@@ -1882,17 +2884,19 @@ begin
   Result := PTAM_OK;
 end;
 
-function PtamDecode(width, height: LongWord; mips: Integer; src: PByte; srcLen: SizeUInt;
-  dst: PByte; ws: Pointer; simd: Boolean): Integer;
+function PtamDecodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src: PByte; srcLen: SizeUInt;
+  dst: PByte; ws: Pointer; kern: LongInt): Integer;
 var s: PState; i: Integer;
 begin
-  s := InitState(width, height, mips, ws, simd);
+  s := InitState(width, height, mips, seg, ws, kern);
   s^.dec := True;
   s^.src := src;
   s^.slen := srcLen;
   for i := 0 to 3 do s^.x := LongWord(s^.x shl 8) or AcGet(s);
-  Run(s, mips, dst);
+  Run(s, width, height, mips, seg, dst);
   if s^.bad then Result := PTAM_DATA else Result := PTAM_OK;
 end;
 
+initialization
+  InitRates;
 end.

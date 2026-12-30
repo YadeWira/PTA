@@ -22,7 +22,7 @@ pta --version, -V           the build and the system
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory |
 | `-f`, `--force` | replace an existing output, only with something that verified; never an input |
-| `-th N`, `--threads=N` | threads (default: the processors, up to 8): files first, the largest first, then a file's textures. The bytes written do not depend on N |
+| `-th N`, `--threads=N` | threads (default: the processors, up to 8): files first, the largest first, then a file's textures and the segments of large ones. The bytes written do not depend on N |
 | `--max-output=SIZE` | `x`, `t`, `info`: refuse a declared original above SIZE (`256M`; `K`/`M`/`G`; `0` = no limit) |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` |
 | `--no-verify` | `a`: do not decompress the `.pta` to check it before writing |
@@ -35,7 +35,7 @@ pta --version, -V           the build and the system
 | `-r N` | `bench`: runs of each, the best counts (3) |
 | `--estimate` | `info`: code each input (without the check) to give the `.pta`'s size |
 | `--with-file` | `report`: copy FILE beside the report, to attach if you wish |
-| `--cpu=PATH` | `plain` or `sse2` (x86-64, the default there). The bytes written are the same; `selftest` without it runs every path this processor has |
+| `--cpu=PATH` | `plain`, `sse2` (x86-64) or `avx2` (x86-64 with AVX2); default: the best this processor has. The bytes written are the same; `selftest` without it runs every path this processor has |
 | `--` | the rest are files |
 
 A switch given to a command it is not for is a usage error (exit 2).

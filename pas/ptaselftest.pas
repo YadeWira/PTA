@@ -78,14 +78,14 @@ end;
 function Elem(w, h, mips: LongWord): SizeInt;
 var g: TPtaGeom;
 begin
-  g.format := PTA_BC7; g.width := w; g.height := h; g.mips := mips;
+  g.format := PTA_BC7; g.level := 0; g.width := w; g.height := h; g.mips := mips;
   Result := PtaGeomBytes(g);
 end;
 
 function LevelSize(w, h: LongWord; lv: Integer): SizeInt;
 var g: TPtaGeom;
 begin
-  g.format := PTA_BC7; g.width := w; g.height := h; g.mips := 1;
+  g.format := PTA_BC7; g.level := 0; g.width := w; g.height := h; g.mips := 1;
   Result := PtaLevelBytes(g, lv);
 end;
 

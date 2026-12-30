@@ -87,6 +87,20 @@ run 0 'dry run' a -n junk.txt -o dry.pta
 for n in 1 2 8; do run 0 "th $n" a -f -th $n --index=two.csv two.bc7 -o th$n.pta; done
 cmp -s th1.pta th2.pta && cmp -s th1.pta th8.pta; ok $? 'threads change no byte'
 
+# a texture of several segments (2048x1032: two stripes and a tail), written
+# and extracted by separate runs: the same bytes with any threads and path
+python3 -c 'b = bytes([0x40]) + bytes(15); open("big.bc7","wb").write(b * sum((max(1,2048>>l)+3)//4 * ((max(1,1032>>l)+3)//4) for l in range(12)))'
+for n in 1 4; do run 0 "split a th $n" a -f -th $n --raw=2048x1032,12 big.bc7 -o big$n.pta; done
+cmp -s big1.pta big4.pta; ok $? 'split: threads change no byte'
+for c in plain sse2 avx2; do
+  "$PTA" --cpu=$c --version > /dev/null 2>&1 || continue
+  run 0 "split a $c" a -f --cpu=$c --raw=2048x1032,12 big.bc7 -o big-$c.pta
+  cmp -s big1.pta big-$c.pta; ok $? "split: $c writes the same bytes"
+  run 0 "split x $c" x -f --cpu=$c -th 3 big1.pta -o back.bc7
+  cmp -s big.bc7 back.bc7; ok $? "split: $c gives it back"
+done
+run 2 'unknown path' --cpu=mmx selftest
+
 # damage: nothing is written, exit 1, never a bug (3)
 python3 - <<'PY'
 d = bytearray(open('zero.pta','rb').read())

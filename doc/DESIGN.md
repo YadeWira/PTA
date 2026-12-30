@@ -132,8 +132,8 @@ Stored: the original follows. Otherwise:
 5. The coded textures, in table order. The file ends there.
 
 A **texture** is one independent unit: one 2D surface with its mip chain (an
-array layer or cube face is one). `pta1` does not cut a texture into pieces;
-a later codec may. Codec 0 (stored) is used for a texture whose coded form
+array layer or cube face is one). `pta1` cuts a large texture into independent
+stripes ([CODEC.md](CODEC.md), Segments). Codec 0 (stored) is used for a texture whose coded form
 would not be smaller. If the whole `.pta` would not be smaller than the
 original, or nothing in the file is taken, the file is written stored.
 
@@ -195,7 +195,7 @@ signals), durable writes, `--json` and wildcard expansion on Windows.
 
 Options: `-o`, `--output-dir`, `-f`, `-th N` (default: processors, up to 8),
 `--max-output` (256M), `--keep-corrupt`, `--no-verify`, `--no-sync`,
-`--clean-temps`, `-n`, `-q`, `--stats`, `--json`, `--cpu=PATH` (`plain`, or `sse2` on x86-64), `-r`, `--with-file`, `--`.
+`--clean-temps`, `-n`, `-q`, `--stats`, `--json`, `--cpu=PATH` (`plain`; `sse2` and `avx2` on x86-64), `-r`, `--with-file`, `--`.
 
 PTA's own, for headerless block data (`a`, `info`):
 
@@ -213,14 +213,24 @@ the family.
 ## Library
 
 `pas/lib/pta.h` is the contract: raw blocks in (`pta_compress`,
-`pta_compress_many`), `pta_list`, `pta_decompress`, `pta_free`. It writes the
+`pta_compress_many`), `pta_memory`, `pta_list`, `pta_decompress`, `pta_free`.
+It writes the
 same container with source 0 and no extension. No exception leaves an
-export. Memory: the workspaces (`PtaModelMemory`, one per thread) and the
+export. Memory: the workspaces (`PtaModelSegMemory`, one per thread) and the
 output buffers are taken before the threads start, so a job takes no memory;
 a thread there is no room for is not started (`ptathread.RoomForThread`), and
-the call goes on with fewer. `ptareserve` sets pieces aside so that
-`EOutOfMemory` can be raised (Unix and Windows); `ptaheap` (Windows library)
-reports a failed request as run-time error 203, never as nil.
+the call goes on with fewer. `ptareserve` (from PJA, installed over the
+memory manager by the library and the command) serves a small block the
+system has no memory for from slots that always exist, so that
+`EOutOfMemory` can be raised, and a larger one raises it; an export asks
+`RoomForCall` first, and every thread of ours `HoldRoom`. `ptaheap` (Windows
+library) reports a failed request as nil, which `ptareserve` takes.
+On Windows `RoomForCall` also commits 128 KB of the caller's stack with
+`VirtualAlloc`, which fails where growing the stack would end the process
+(x86 and x86-64; not done on other processors). Not closed there: a thread's
+threadvars are taken by the runtime after the room for them was given back,
+and another thread can take it in between (exit code 226, `0xE2`; a few in a
+thousand processes of `pas/lib/low_memory_win.c` with four host threads).
 
 ## Tests and traps
 

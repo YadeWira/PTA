@@ -1,6 +1,7 @@
 # The codecs
 
-`pta1` codes BC7; [`bcx1`](#bcx1-bc1-to-bc5) codes BC1 to BC5.
+`pta1` codes BC7; [`bcx1`](#bcx1-bc1-to-bc5) codes BC1 to BC5;
+[`bch1`](#bch1-bc6h) codes BC6H.
 
 ## pta1: BC7
 
@@ -21,8 +22,8 @@ texture are pinned by a hash in `test_model`, from the Pascal coder.
 
 A texture is coded as one or more segments, each a stream with a model of its
 own. With `bw x bh` blocks in level 0, a stripe is `H` block rows of it, `H`
-the smallest power of two from 8 up with `H * bw >= 65536` for pta1, `H * bw >= 262144`
-for bcx1. If `bh <= H` the
+the smallest power of two from 8 up with `H * bw >= 65536` for pta1 and bch1,
+`H * bw >= 262144` for bcx1. If `bh <= H` the
 texture is one segment. Otherwise there are `ceil(bh / H)` stripes; stripe `k`
 holds, of each level `l <= min(log2 H, mips - 1)`, block rows `k * (H >> l)`
 up to `(k + 1) * (H >> l)` (as far as the level goes), largest level first.
@@ -30,12 +31,12 @@ The remaining levels, if any, make one more segment. Within a segment nothing
 above its first row of a level is used (no top block, no pixels above).
 Stripes are independent; the last segment reads the parent level they wrote.
 2048x2048: pta1 4 stripes and the tail, bcx1 one segment; 4096x4096: bcx1 4 stripes and
-the tail; 1024x1024 and smaller: one segment.
+the tail; 1024x1024 and smaller: one segment. bch1 is cut as pta1.
 
 ## Interface
 
     PtamSegments, PtamStripes      how many segments, how many independent (PtamxSegments,
-                                   PtamxStripes: BC1 to BC5)
+                                   PtamxStripes: BC1 to BC5; Ptamh...: BC6H)
     PtamSegBytes, PtamSegWorkspace a segment's block bytes and workspace
     PtamEncodeSeg(..., kern)       PTAM_OK | PTAM_NOT_SMALLER (more than cap) | PTAM_INTERNAL
     PtamDecodeSeg(..., kern)       PTAM_OK | PTAM_DATA
@@ -191,9 +192,63 @@ clamp(ceil(log2(halves of the segment)) + 3, 12, 20)`. A segment's model also
 holds the dictionary (590 KB) and two block rows of pixels of the level and
 three of its parent.
 
+## bch1: BC6H
+
+`pas/ptambch.inc`, part of `ptamodel`, is the normative text. It was written
+first as a C model; the Pascal code writes the same streams on the 26
+synthetic vectors (`pas/tests/vectors/*_bc6*.bin` and `*.bch`), which are
+single segments. It has its own coder, counters and mixers; segments are cut
+by pta1's rule (stripes of 65536 blocks). The format (`BC6H` or `BC6H
+signed`) is the only thing outside the blocks that the model reads.
+
+**Blocks.** All 14 modes are parsed into their header fields, partition and
+indices and packed back; a block of one of the 4 reserved modes keeps its 128
+bits (the 123 after the mode are coded one by one). `pack(unpack(x)) == x` for
+any 16 bytes.
+
+**Decoded values** are the block decoder's 16-bit half floats, a negative one
+as minus its magnitude. A delta endpoint is added to the first one, cut to the
+endpoint's bits and, in a signed texture, sign extended again, as Microsoft's
+BC6H format document says ("the results of the delta calculation must be sign
+extended as well"). Pillow 12.2.0 omits that step for signed textures. It only
+changes predictions: the bits come back either way.
+
+**Order**, per block: `same as left?`, `same as top?` (the 16 bytes; a hit
+ends the block); mode (18 values); partition; endpoints (each endpoint in turn,
+channels G, R, B); the 16 indices.
+
+**Pixel guess.** Before a block is decoded its pixels are guessed: from level 1
+on, the rounded mean of 2x2 pixels of the larger level; in level 0, the mean of
+the pixel to the left of the row and the one above the column.
+
+**Endpoints.** From the guessed pixels of each region a predicted pair is
+made: G first, R and B corrected by G's error, the second endpoint from the
+first. The stored field (absolute or delta) is coded as a residual from the
+prediction, modulo its size: zero, sign, exponent (unary), mantissa. The
+errors of the left, top and larger level's blocks are contexts.
+
+**Indices.** A binary tree. Contexts: the palette entry nearest to each of six
+predictors (MED, gradient, left, top, mean of left and top-right, the guess),
+their positions along the palette's axis, the neighbouring indices and the
+activity. Four direct inputs say how much closer the best entry of each half
+of the node is to four of the predictors.
+
+**Modelled bit.** 16 hashed contexts, each a slot of its own table of `2^tlog`
+32-bit slots (`tlog = clamp(ceil(log2(blocks of the segment)) + 3, 12, 18)`):
+p (16 bits, XOR 0x8000) and a use count (limit 60), update `p += (target - p)
+* (655360 div (10 n + 13)) >> 16`; input `stretch(p) * conf(n) >> 8`, `conf =
+(n * 512 div (2 n + 3)) / 256`. With 6 direct inputs and a bias, 23 inputs; 3
+weight sets (weights in 16 bits of fraction, within +-2^20), a final mixer
+over their outputs and one APM on the first context. `plain` and `sse2` do the
+mixers in Pascal, `avx2` in assembly; the bytes are the same.
+
+**Memory** of a segment: up to 16 MB of counters, about 5.2 MB of weights and
+APM, and two block rows of pixels of the level and of the larger one: about
+10 MB for a 256x256 texture, 23 MB from 512x512 up.
+
 ## Files
 
-`pas/ptamodel.pas`; `pas/ptambcx.inc`; `tools/mkvectors_bcx.py`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
+`pas/ptambch.inc`; `tools/mkvectors_bch.py`; `pas/ptamodel.pas`; `pas/ptambcx.inc`; `tools/mkvectors_bcx.py`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
 `pas/ptablock.pas` (what the container sees); `pas/tests/test_model.pas`;
 `pas/tests/vectors/` (input `.bc7`, expected `.pta1`, name
 `kind_WxH_mips`), synthetic, made by `tools/mkvectors.py`.

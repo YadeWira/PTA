@@ -201,7 +201,7 @@ end;
 
 procedure Usage(code: Integer);
 begin
-  Writeln('pta ', PTA_VERSION, ' - lossless recompression of GPU block-compressed textures (BC1 to BC5, BC7)');
+  Writeln('pta ', PTA_VERSION, ' - lossless recompression of GPU block-compressed textures (BC1 to BC7)');
   Writeln;
   Writeln('usage: pta a [options] FILE...      compress: tex.dds / .ktx / .ktx2 -> tex.pta');
   Writeln('       pta x [options] FILE...      extract:  tex.pta -> tex.dds (the original''s extension)');
@@ -219,7 +219,7 @@ begin
   Writeln('  --raw=WxH[,mips]     a, info, report, bench: each input is one headerless texture');
   Writeln('  --index=FILE.csv     a, info, report, bench: one headerless input; after a header line, rows of');
   Writeln('                       width,height,mips,offset,name (contiguous)');
-  Writeln('  --format=bcN         the block format of --raw and --index: bc1 to bc5 or bc7 (bc7)');
+  Writeln('  --format=bcN         the block format of --raw and --index: bc1 to bc5, bc6h, bc6hs, bc7 (bc7)');
   Writeln('  -o PATH              output name (one input), or directory (ends in / or exists)');
   Writeln('  --output-dir=DIR     output directory');
   Writeln('  -f, --force          replace an existing output (only with something that verified;');
@@ -359,7 +359,7 @@ begin
     else if a = '--no-verify' then noVerify := True
     else if Copy(a, 1, 9) = '--format=' then begin
       if not ParseFormat(Copy(a, 10, MaxInt), blockFormat) then
-        UsageError('--format: bc1, bc2, bc3, bc4, bc5 or bc7, not "' + Copy(a, 10, MaxInt) + '"');
+        UsageError('--format: bc1, bc2, bc3, bc4, bc5, bc6h, bc6hs or bc7, not "' + Copy(a, 10, MaxInt) + '"');
     end else if Copy(a, 1, 6) = '--raw=' then begin
       if rawInput.kind <> riNone then UsageError('one --raw or --index');
       if not ParseRawSpec(Copy(a, 7, MaxInt), rawInput.geom) then
@@ -1047,7 +1047,7 @@ begin
   if not quiet then
     for i := 0 to n - 1 do begin
       if i = 64 then begin Say('  ... ' + IntToStr(n - 64) + ' more'); Break; end;
-      Say(Format('  %d: BC%u %ux%u, %u mip(s), %u B', [i, c.textures[i].geom.format, c.textures[i].geom.width,
+      Say(Format('  %d: %s %ux%u, %u mip(s), %u B', [i, FormatName(c.textures[i].geom.format), c.textures[i].geom.width,
         c.textures[i].geom.height, c.textures[i].geom.mips, c.textures[i].codedLen]));
     end;
 end;

@@ -1,4 +1,4 @@
-{ KTX 1 and KTX 2 with BC1 to BC5 or BC7 blocks (UNORM, sRGB and SNORM), 2D, array or cube map. The headers, the
+{ KTX 1 and KTX 2 with BC1 to BC7 blocks, 2D, array or cube map. The headers, the
   key/value data, the size fields, padding and any tail are wrapper bytes;
   only the block data is taken out, so nothing is rebuilt from parsed
   fields. A texture is one array layer or face with its mip chain. }
@@ -71,6 +71,8 @@ begin
     $8DBB, $8DBC: Result := PTA_BC4;
     $8DBD, $8DBE: Result := PTA_BC5;
     $8E8C, $8E8D: Result := PTA_BC7;
+    $8E8E: Result := PTA_BC6HS;
+    $8E8F: Result := PTA_BC6H;
   else Result := 0;
   end;
 end;
@@ -83,6 +85,8 @@ begin
     137, 138: Result := PTA_BC3;
     139, 140: Result := PTA_BC4;
     141, 142: Result := PTA_BC5;
+    143: Result := PTA_BC6H;
+    144: Result := PTA_BC6HS;
     145, 146: Result := PTA_BC7;
   else Result := 0;
   end;
@@ -101,7 +105,7 @@ begin
   if Le32(d, 12) <> $04030201 then Exit(No('big endian is not taken'));
   fmt := Le32(d, 28);
   format := GlFormat(fmt);
-  if (Le32(d, 16) <> 0) or (format = 0) then Exit(No('not a block format PTA takes (BC1 to BC5, BC7)'));
+  if (Le32(d, 16) <> 0) or (format = 0) then Exit(No('not a block format PTA takes (BC1 to BC7)'));
   layers := Le32(d, 48);
   faces := Le32(d, 52);
   why := Shape(format, Le32(d, 36), Le32(d, 40), Le32(d, 44), layers, faces, Le32(d, 56), g, elements);
@@ -150,7 +154,7 @@ begin
   if Length(d) < 80 then Exit(No('cut header'));
   vk := Le32(d, 12);
   format := VkFormat(vk);
-  if format = 0 then Exit(No('not a block format PTA takes (BC1 to BC5, BC7)'));
+  if format = 0 then Exit(No('not a block format PTA takes (BC1 to BC7)'));
   if Le32(d, 44) <> 0 then Exit(No('supercompressed data is not taken'));
   why := Shape(format, Le32(d, 20), Le32(d, 24), Le32(d, 28), Le32(d, 32), Le32(d, 36), Le32(d, 40), g, elements);
   if why <> '' then Exit(No(why));

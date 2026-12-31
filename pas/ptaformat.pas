@@ -331,7 +331,7 @@ begin
     t.codedLen := U32;
     if not (t.geom.format in PTA_FORMATS) then
       raise EPtaNewer.Create('written by a newer PTA (unknown block format)');
-    if t.codec > PTA_CODEC_BCX1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
+    if t.codec > PTA_CODEC_BCH1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
     if z <> 0 then raise EPtaNewer.Create('written by a newer PTA (unknown coding level)');
     if not PtaGeomValid(t.geom) then raise EPtaData.Create('bad texture geometry');
     bytes := PtaGeomBytes(t.geom);

@@ -65,6 +65,15 @@ begin
   Check(ok, what + ': fuzzed');
 end;
 
+{ the block format of the first texture, 0 when not taken }
+function Fmt(const d: TBytes): Integer;
+var lay: TPtaLayout; why: string;
+begin
+  LayoutInit(lay, PTA_SRC_RAW);
+  if (WrapDetect(d, lay, why) <> wkTaken) or (Length(lay.textures) = 0) then Exit(0);
+  Result := lay.textures[0].format;
+end;
+
 const CC: array[0..10] of string = ('DXT1', 'DXT2', 'DXT3', 'DXT4', 'DXT5', 'ATI1', 'BC4U', 'BC4S', 'ATI2', 'BC5U',
     'BC5S');
   CCF: array[0..10] of Byte = (1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5);
@@ -77,7 +86,12 @@ begin
   Fuzz(d, 'DDS');
   Refused(Copy(d, 0, Length(d) - 1), 'DDS cut by one byte');
   Taken(Patch(d, 84, $31545844), 'DDS old header, the rest as a tail', PTA_SRC_DDS, 1);
-  Refused(Patch(d, 128, 95), 'DDS DX10 BC6H');
+  Taken(Patch(d, 128, 94), 'DDS DX10 BC6H typeless', PTA_SRC_DDS, 1);
+  Taken(Patch(d, 128, 95), 'DDS DX10 BC6H', PTA_SRC_DDS, 1);
+  Taken(Patch(d, 128, 96), 'DDS DX10 BC6H signed', PTA_SRC_DDS, 1);
+  Check(Fmt(Patch(d, 128, 95)) = PTA_BC6H, 'DDS UF16 is BC6H');
+  Check(Fmt(Patch(d, 128, 96)) = PTA_BC6HS, 'DDS SF16 is BC6H signed');
+  Refused(Patch(d, 128, 10), 'DDS DX10 not a block format');
   Taken(Patch(d, 128, 77), 'DDS DX10 BC3', PTA_SRC_DDS, 1);
   Refused(Patch(d, 132, 4), 'DDS volume');
   Refused(Patch(d, 28, 8), 'DDS mips past 1x1');
@@ -91,7 +105,9 @@ begin
   Taken(d, 'KTX 1', PTA_SRC_KTX1, 1);
   Fuzz(d, 'KTX 1');
   Refused(Copy(d, 0, Length(d) - 1), 'KTX 1 cut by one byte');
-  Refused(Patch(d, 28, $8E8F), 'KTX 1 BC6H');
+  Check(Fmt(Patch(d, 28, $8E8F)) = PTA_BC6H, 'KTX 1 BC6H');
+  Check(Fmt(Patch(d, 28, $8E8E)) = PTA_BC6HS, 'KTX 1 BC6H signed');
+  Refused(Patch(d, 28, $93B0), 'KTX 1 ASTC');
   Taken(Patch(d, 28, $83F3), 'KTX 1 BC3', PTA_SRC_KTX1, 1);
   Taken(Patch(d, 28, $8DBE), 'KTX 1 BC5 signed', PTA_SRC_KTX1, 1);
   Refused(Patch(d, 44, 1), 'KTX 1 3D');
@@ -104,7 +120,9 @@ begin
   Taken(d, 'KTX 2 array', PTA_SRC_KTX2, 2);
   Fuzz(d, 'KTX 2');
   Refused(Copy(d, 0, Length(d) - 1), 'KTX 2 cut by one byte');
-  Refused(Patch(d, 12, 143), 'KTX 2 BC6H');
+  Check(Fmt(Patch(d, 12, 143)) = PTA_BC6H, 'KTX 2 BC6H');
+  Check(Fmt(Patch(d, 12, 144)) = PTA_BC6HS, 'KTX 2 BC6H signed');
+  Refused(Patch(d, 12, 157), 'KTX 2 ASTC');
   Taken(Patch(d, 12, 138), 'KTX 2 BC3', PTA_SRC_KTX2, 2);
   Taken(Patch(d, 12, 142), 'KTX 2 BC5 signed', PTA_SRC_KTX2, 2);
   Refused(Patch(d, 44, 2), 'KTX 2 supercompressed');
@@ -121,7 +139,8 @@ begin
   for i := 0 to High(CC) do
     Taken(SampleFourCC(CC[i], CCF[i], 20, 12, 5, False), 'DDS ' + CC[i], PTA_SRC_DDS, 1);
   Taken(SampleFourCC('DXT5', PTA_BC3, 16, 16, 5, True), 'DDS DXT5 cube', PTA_SRC_DDS, 6);
-  Check(ParseFormat('bc4', f) and (f = 4) and ParseFormat('BC7', f) and (f = 7) and not ParseFormat('bc6', f)
+  Check(ParseFormat('bc4', f) and (f = 4) and ParseFormat('BC7', f) and (f = 7) and ParseFormat('bc6h', f) and (f = PTA_BC6H) and ParseFormat('BC6HS', f) and (f = PTA_BC6HS)
+        and not ParseFormat('bc6', f) and not ParseFormat('bc8', f)
         and not ParseFormat('bc', f) and not ParseFormat('bc10', f), '--format');
   Check(ParseIndexCsv('h'#10'4,4,1,0,a'#10'8,8,1,8,b'#10, 40, geoms, why, PTA_BC1)
         and (geoms[1].format = PTA_BC1), '--index BC1: ' + why);

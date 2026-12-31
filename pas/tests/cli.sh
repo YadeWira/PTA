@@ -25,6 +25,8 @@ open('zero.dds','wb').write(dds(256, 256, 9, bytes(size(256,256,9))))
 open('noise.dds','wb').write(dds(32, 32, 6, random.randbytes(size(32,32,6))))
 open('bc1.dds','wb').write(dds(32, 32, 1, bytes(512), 71))
 open('bc6.dds','wb').write(dds(32, 32, 1, bytes(1024), 95))
+open('other.dds','wb').write(dds(32, 32, 1, bytes(1024), 10))
+open('raw.bc6','wb').write(bytes(range(256)) * 16)
 open('raw.bc4','wb').write(bytes(64 * 64 // 2))
 open('raw.bc7','wb').write(bytes(size(64,64,1)))
 open('two.bc7','wb').write(bytes(size(64,64,1) + size(16,8,2)))
@@ -45,7 +47,7 @@ run 2 'raw and index' a --raw=64x64 --index=two.csv raw.bc7
 run 2 '--raw for x' x --raw=64x64 zero.dds
 run 2 'index with two inputs' a --index=two.csv two.bc7 raw.bc7
 
-for f in zero.dds noise.dds bc1.dds bc6.dds junk.txt empty; do
+for f in zero.dds noise.dds bc1.dds bc6.dds other.dds junk.txt empty; do
   cp "$f" keep
   run 0 "a $f" a "$f"
   p=${f%.*}.pta
@@ -58,8 +60,18 @@ for f in zero.dds noise.dds bc1.dds bc6.dds junk.txt empty; do
   run 0 "info $p" info "$p"
   run 0 "info $f" info "$f"
 done
-run 0 'a bc6 again' a -f bc6.dds
-grep -q 'not a block format' out.txt; ok $? 'bc6h says why it is stored'
+run 0 'a other again' a -f other.dds
+grep -q 'not a block format' out.txt; ok $? 'another format says why it is stored'
+"$PTA" info bc6.pta | grep -q BC6H; ok $? 'bc6h is coded as bc6h'
+for f in bc6h bc6hs; do
+  run 0 "raw $f" a -f --format=$f --raw=64x64 raw.bc6
+  run 0 "raw $f x" x -f raw.pta --output-dir=x
+  cmp -s raw.bc6 x/raw.bc6; ok $? "raw $f comes back"
+  name=BC6H; if [ $f = bc6hs ]; then name='BC6H signed'; fi
+  run 0 "list raw $f" list raw.pta
+  grep -q "0: $name 64x64" out.txt; ok $? "list names $f"
+  rm -f raw.pta
+done
 run 0 'list bc1' list bc1.pta
 grep -q 'BC1' out.txt || { "$PTA" info bc1.pta | grep -q BC1; }; ok $? 'bc1 is coded as bc1'
 run 2 'bad format' a --format=bc6 --raw=64x64 raw.bc4

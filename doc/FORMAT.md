@@ -16,9 +16,9 @@ Little endian. Not frozen before 0.9.0.
 Stored: the original follows. Otherwise:
 
 1. `u32` textures (1 to 65536), `u32` segments, `u32` wrapper length.
-2. Texture table, 16 bytes each: `u8` format (1, 2, 3, 4, 5, 7 = BC1, BC2,
-   BC3, BC4, BC5, BC7), `u8` codec (0 stored, 1 `pta1` for BC7, 2 `bcx1` for
-   BC1 to BC5), `u8` mips, `u8` coding level (0; anything
+2. Texture table, 16 bytes each: `u8` format (1 to 7 = BC1 to BC7, 8 =
+   BC6H signed; 6 is BC6H unsigned), `u8` codec (0 stored, 1 `pta1` for BC7, 2
+   `bcx1` for BC1 to BC5, 3 `bch1` for BC6H), `u8` mips, `u8` coding level (0; anything
    else means "written by a newer PTA"), `u32` width,
    `u32` height, `u32` coded length.
 3. Segment table: `u8` kind, then for 0: `u32` length (the next wrapper

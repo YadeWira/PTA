@@ -1,7 +1,7 @@
 /* libpta: PTA as a library, for archivers and other programs.
 
    PTA recompresses GPU block-compressed textures losslessly: the blocks
-   come back byte for byte. It takes BC1, BC2, BC3, BC4, BC5 and BC7. The C
+   come back byte for byte. It takes BC1 to BC7, BC6H unsigned and signed. The C
    interface is shaped as the rest of the family's (libpoa, libpza).
 
    Input of the compress functions is raw block data, without any file
@@ -21,13 +21,14 @@
    `threads` (values below 1 count as 1, above 64 as 64) is the most the
    call uses, the caller's included; the work is shared by texture and, in
    large textures, by segment (independent stripes of level 0: about 65536
-   blocks in BC7, so a 2048x2048 texture has four; about 262144 in BC1 to
-   BC5, where that one is not cut). The bytes written do not depend
+   blocks in BC6H and BC7, so a 2048x2048 texture has four; about 262144
+   in BC1 to BC5, where that one is not cut). The bytes written do not depend
    on it. A
    thread the system refuses leaves its work to the others.
 
    Memory: besides the input and the output, each busy thread holds one
-   model, about 50 MB for a large texture, less for a small one; the calls
+   model, about 50 MB for a large BC1 to BC5 or BC7 texture (about 23 MB for
+   BC6H), less for a small one; the calls
    also hold up to three copies of the data. pta_memory() says what a call
    may take. With little memory a call uses fewer threads.
 
@@ -72,14 +73,19 @@ enum {
 /* Error codes may be added; a caller treats one it does not know as an
    error. */
 
-/* Block formats. sRGB and UNORM variants are the same here. */
+/* Block formats. sRGB and UNORM variants are the same here, and so are the
+   UNORM and SNORM ones of BC4 and BC5. BC6H's signed and unsigned blocks
+   mean different values, so the model is told which: two numbers. The wrong
+   one still gives back the same bytes, usually from a larger .pta. */
 enum {
   PTA_BC1 = 1,          /* DXT1; 8-byte blocks */
   PTA_BC2 = 2,          /* DXT3 */
   PTA_BC3 = 3,          /* DXT5 */
   PTA_BC4 = 4,          /* RGTC1, ATI1; 8-byte blocks; UNORM and SNORM */
   PTA_BC5 = 5,          /* RGTC2, ATI2; UNORM and SNORM */
-  PTA_BC7 = 7
+  PTA_BC6H = 6,         /* unsigned half floats (BC6H_UF16) */
+  PTA_BC7 = 7,
+  PTA_BC6HS = 8         /* signed half floats (BC6H_SF16) */
 };
 
 typedef struct {

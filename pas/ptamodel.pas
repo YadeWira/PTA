@@ -68,7 +68,7 @@ function PtamEncodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src
   out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
 { dst: the whole texture (PtamDataSize bytes), of which the segment's blocks
   are written; for a segment past the stripes, the stripes' blocks must be
-  there. Reading past src gives zeros. }
+  there. A stream that ends early is PTAM_DATA. }
 function PtamDecodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src: PByte; srcLen: SizeUInt;
   dst: PByte; ws: Pointer; kern: LongInt): Integer;
 
@@ -83,6 +83,19 @@ function PtamxEncodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; se
   cap: SizeUInt; out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
 function PtamxDecodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt; src: PByte;
   srcLen: SizeUInt; dst: PByte; ws: Pointer; kern: LongInt): Integer;
+
+{ The same for BC6H (ptambch.inc), unsigned or signed (sgn: the model's
+  predictions only). 16 bytes a block; stripes of its own size. }
+function PtamhSegments(width, height: LongWord; mips: Integer): LongInt;
+function PtamhStripes(width, height: LongWord; mips: Integer): LongInt;
+function PtamhSegBytes(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtamhSegWorkspace(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtamhEncodeSeg(width, height: LongWord; mips: Integer; sgn: Boolean; seg: LongInt; src, dst: PByte;
+  cap: SizeUInt; out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
+function PtamhDecodeSeg(width, height: LongWord; mips: Integer; sgn: Boolean; seg: LongInt; src: PByte;
+  srcLen: SizeUInt; dst: PByte; ws: Pointer; kern: LongInt): Integer;
+{ for the tests: a BC6H block taken apart and put back (dst = src always) }
+procedure PtamhRepack(src, dst: PByte);
 
 implementation
 
@@ -99,6 +112,7 @@ const
   TLOG_MAX = 20;            { log2 of the slots per context }
   SEG_BLOCKS = 65536;       { a stripe of pta1 has at least these blocks of level 0 }
   BCX_SEG_BLOCKS = 262144;  { and one of bcx1 these }
+  BCH_SEG_BLOCKS = 65536;   { and one of bch1 these }
   CUR_ROWS = 8;             { pixel rows held of the level: two block rows }
   PAR_ROWS = 12;            { and of its parent: three block rows }
   TLOG_ADD = 3;
@@ -1411,8 +1425,11 @@ begin
   if s^.spos < s^.slen then begin
     Result := s^.src[s^.spos];
     Inc(s^.spos);
-  end else
+  end else begin
+    { a valid stream is read exactly to its end: stop at the next row }
     Result := 0;
+    s^.full := True;
+  end;
 end;
 
 procedure AcPut(s: PState; c: LongWord); inline;
@@ -2797,6 +2814,16 @@ begin
   Result := SegmentsAt(width, height, mips, BCX_SEG_BLOCKS);
 end;
 
+function PtamhStripes(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := StripesAt(width, height, mips, BCH_SEG_BLOCKS);
+end;
+
+function PtamhSegments(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := SegmentsAt(width, height, mips, BCH_SEG_BLOCKS);
+end;
+
 function SegBlocks(width, height: LongWord; mips: Integer; minBlocks: LongWord; seg: LongInt): QWord;
 var g: TSeg; l, r0, r1: LongInt;
 begin
@@ -2927,11 +2954,13 @@ begin
   s^.slen := srcLen;
   for i := 0 to 3 do s^.x := LongWord(s^.x shl 8) or AcGet(s);
   Run(s, width, height, mips, seg, dst);
-  if s^.bad then Result := PTAM_DATA else Result := PTAM_OK;
+  if s^.bad or s^.full then Result := PTAM_DATA else Result := PTAM_OK;
 end;
 
 {$I ptambcx.inc}
+{$I ptambch.inc}
 
 initialization
   InitRates;
+  InitBch;
 end.

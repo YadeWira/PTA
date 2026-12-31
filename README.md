@@ -1,7 +1,7 @@
 # PTA
 
 **packTexture Algorithm**: lossless recompression of **GPU block-compressed
-texture** files (BC1 to BC5 and BC7), in FreePascal, with a little x86-64 assembly; no
+texture** files (BC1 to BC7), in FreePascal, with a little x86-64 assembly; no
 libraries.
 
 | Component | Status |
@@ -32,7 +32,7 @@ comes back byte for byte, and nothing is written unless it verified.
 | [PDA](https://github.com/YadeWira/PDA) | documents (PDF, Office, OpenDocument, EPUB, CHM, ...) | (new) |
 | [PZA](https://github.com/YadeWira/PZA) | deflate streams: zip, gzip, zlib | packZIP |
 | [PEA](https://github.com/YadeWira/PEA) | executables (PE, ELF, Mach-O), UPX-packed or not | (new) |
-| **PTA** | GPU block-compressed textures (BC1 to BC5, BC7) | (new) |
+| **PTA** | GPU block-compressed textures (BC1 to BC7) | (new) |
 | [PM4A](https://github.com/YadeWira/PM4A) | M4A/MP4 audio (ALAC; AAC planned) | (new) |
 
 | Cousin | What it does | Why a cousin |
@@ -41,14 +41,14 @@ comes back byte for byte, and nothing is written unless it verified.
 
 ## What it handles
 
-- DDS with BC1 to BC5 or BC7 blocks (DX10 header, or the old `DXT1`..`DXT5`,
-  `ATI1`, `ATI2`, `BC4U`, `BC5U` and signed fourCC): 2D, arrays, cube maps,
-  mip chains.
+- DDS with BC1 to BC7 blocks, BC6H unsigned and signed: 2D, arrays, cube
+  maps, mip chains; named by a DX10 header or, for BC1 to BC5, by the old
+  `DXT1`..`DXT5`, `ATI1`, `ATI2`, `BC4U`, `BC5U` and signed fourCC.
 - KTX 1 and KTX 2 (no supercompression) with the same blocks and shapes.
 - Headerless block data, when its geometry is given (`--raw`, `--index`,
   `--format`).
 
-Anything else (BC6H, ASTC, ETC, ...) is stored as it is, and `pta a` says why.
+Anything else (ASTC, ETC, ...) is stored as it is, and `pta a` says why.
 
 ## Install
 
@@ -94,6 +94,14 @@ not published):
 PTA's output was 14% to 29% smaller than zpaq -m5's on these. The BC1 to BC5
 model was tuned on another split of the game textures and on textures made
 here; it was not tuned on the sets above. Its speed has not been measured.
+
+BC6H (unsigned, six CC0 HDRI DDS textures of one encoder that were not used
+for tuning): input 3,496,216, PTA **2,140,872**, zpaq -m5 2,999,136, xz -9e
+3,104,904, zstd -19 3,230,995 (the others' figures are over the blocks alone,
+file by file). No BC6H textures of games or of other encoders were measured;
+signed BC6H only on images encoded here. One 2048x1024 BC6H texture with mips
+(2.8 MB) took 21 s to compress and 11 s to extract on one thread, 12 s and 6 s
+with `-th 4` (load 2 to 4).
 
 PTA is slow: on the first set, about 0.53 MB (10^6 bytes) per CPU second to
 extract and 0.27 to compress (which decodes again to verify). With `-th 4` it

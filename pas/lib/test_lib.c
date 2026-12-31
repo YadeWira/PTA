@@ -227,9 +227,11 @@ int main(int argc, char **argv) {
   bad = t; bad.width = 65537; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "width 65537");
   bad = t; bad.mips = 8; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "mips past 1x1");
   bad = t; bad.format = 99; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "unknown format");
-  bad = t; bad.format = 6;
-  check(!pta_data_size(&bad) && pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "BC6H");
-  for (int f = PTA_BC1; f <= PTA_BC5; f++) {
+  bad = t; bad.format = 9;
+  check(!pta_data_size(&bad) && pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "format 9");
+  const int fmts[] = {PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC6H, PTA_BC6HS};
+  for (int k = 0; k < 7; k++) {
+    int f = fmts[k];
     pta_texture b = {(uint32_t)f, 64, 64, 7};
     size_t bn = pta_data_size(&b), back_n = 0;
     void *bz = NULL, *back = NULL;

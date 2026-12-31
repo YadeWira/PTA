@@ -11,11 +11,13 @@ unit ptablock;
 interface
 
 const
-  PTA_BC1 = 1; PTA_BC2 = 2; PTA_BC3 = 3; PTA_BC4 = 4; PTA_BC5 = 5; PTA_BC7 = 7;   { as pta.h }
-  PTA_FORMATS = [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC7];
+  PTA_BC1 = 1; PTA_BC2 = 2; PTA_BC3 = 3; PTA_BC4 = 4; PTA_BC5 = 5; PTA_BC6H = 6; PTA_BC7 = 7;   { as pta.h }
+  PTA_BC6HS = 8;               { BC6H, signed (SF16) }
+  PTA_FORMATS = [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC6H, PTA_BC7, PTA_BC6HS];
   PTA_CODEC_STORED = 0;        { the blocks as they are; the caller handles it }
   PTA_CODEC_PTA1   = 1;        { "pta1", BC7 }
   PTA_CODEC_BCX1   = 2;        { "bcx1", BC1 to BC5 }
+  PTA_CODEC_BCH1   = 3;        { "bch1", BC6H and signed BC6H }
   PTA_MAX_DIM  = 65536;
   PTA_MAX_MIPS = 17;
 
@@ -120,6 +122,7 @@ end;
 function PtaModelCodec(format: Byte): Byte;
 begin
   if format = PTA_BC7 then Result := PTA_CODEC_PTA1
+  else if (format = PTA_BC6H) or (format = PTA_BC6HS) then Result := PTA_CODEC_BCH1
   else if format in PTA_FORMATS then Result := PTA_CODEC_BCX1
   else Result := PTA_CODEC_STORED;
 end;
@@ -129,10 +132,16 @@ begin
   Result := PtaGeomValid(g);
 end;
 
+function IsBc6(format: Byte): Boolean; inline;
+begin
+  Result := (format = PTA_BC6H) or (format = PTA_BC6HS);
+end;
+
 function PtaModelSegments(const g: TPtaGeom): Integer;
 begin
   if not Coded(g) then Result := 1
   else if g.format = PTA_BC7 then Result := PtamSegments(g.width, g.height, g.mips)
+  else if IsBc6(g.format) then Result := PtamhSegments(g.width, g.height, g.mips)
   else Result := PtamxSegments(g.width, g.height, g.mips);
 end;
 
@@ -140,6 +149,7 @@ function PtaModelStripes(const g: TPtaGeom): Integer;
 begin
   if not Coded(g) then Result := 1
   else if g.format = PTA_BC7 then Result := PtamStripes(g.width, g.height, g.mips)
+  else if IsBc6(g.format) then Result := PtamhStripes(g.width, g.height, g.mips)
   else Result := PtamxStripes(g.width, g.height, g.mips);
 end;
 
@@ -147,6 +157,7 @@ function PtaModelSegBytes(const g: TPtaGeom; seg: Integer): QWord;
 begin
   if not Coded(g) then Result := PtaGeomBytes(g)
   else if g.format = PTA_BC7 then Result := PtamSegBytes(g.width, g.height, g.mips, seg)
+  else if IsBc6(g.format) then Result := PtamhSegBytes(g.width, g.height, g.mips, seg)
   else Result := PtamxSegBytes(g.format, g.width, g.height, g.mips, seg);
 end;
 
@@ -154,6 +165,7 @@ function PtaModelSegMemory(const g: TPtaGeom; seg: Integer): QWord;
 begin
   if not Coded(g) then Result := 0
   else if g.format = PTA_BC7 then Result := PtamSegWorkspace(g.width, g.height, g.mips, seg)
+  else if IsBc6(g.format) then Result := PtamhSegWorkspace(g.width, g.height, g.mips, seg)
   else Result := PtamxSegWorkspace(g.format, g.width, g.height, g.mips, seg);
 end;
 
@@ -223,6 +235,8 @@ begin
   if ws = nil then Exit(msMemory);
   try
     if g.format = PTA_BC7 then r := PtamEncodeSeg(g.width, g.height, g.mips, seg, src, dst, dstCap, n, ws, Kernels)
+    else if IsBc6(g.format) then
+      r := PtamhEncodeSeg(g.width, g.height, g.mips, g.format = PTA_BC6HS, seg, src, dst, dstCap, n, ws, Kernels)
     else r := PtamxEncodeSeg(g.format, g.width, g.height, g.mips, seg, src, dst, dstCap, n, ws, Kernels);
     case r of
       PTAM_OK: begin
@@ -250,6 +264,8 @@ begin
   try
     if PtaTestDecodeBug then raise ERangeError.Create('PtaTestDecodeBug');
     if g.format = PTA_BC7 then r := PtamDecodeSeg(g.width, g.height, g.mips, seg, src, srcLen, dst, ws, Kernels)
+    else if IsBc6(g.format) then
+      r := PtamhDecodeSeg(g.width, g.height, g.mips, g.format = PTA_BC6HS, seg, src, srcLen, dst, ws, Kernels)
     else r := PtamxDecodeSeg(g.format, g.width, g.height, g.mips, seg, src, srcLen, dst, ws, Kernels);
     if r = PTAM_OK then Result := msOK else Result := msData;
   except

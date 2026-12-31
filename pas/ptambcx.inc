@@ -1033,7 +1033,8 @@ begin
       s^.x1 := LongWord(s^.x1 shl 8);
     end;
     if not s^.full then len := s^.dpos;
-  end;
+  end else
+    len := Ord(s^.full);       { decoding: 1 = the stream ended early }
 end;
 
 function PtamxEncodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt; src, dst: PByte;
@@ -1049,5 +1050,5 @@ function PtamxDecodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; se
 var len: SizeUInt;
 begin
   BcxSegment(fmt, width, height, mips, seg, dst, ws, kern, True, src, srcLen, nil, 0, len);
-  Result := PTAM_OK;
+  if len = 0 then Result := PTAM_OK else Result := PTAM_DATA;
 end;

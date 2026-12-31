@@ -57,6 +57,9 @@ type
     procedure Render(lines: TStrings; indent: Integer = 0);
   end;
 
+{ a block format's name, as info and list print it }
+function FormatName(f: Byte): string;
+
 { A file for `pta info` and `pta report`: its structure, and what PTA does
   with it as "pta" (one line in its `line`). raw: how to read headerless
   data. maxOutput as --max-output. The caller frees it. }
@@ -275,6 +278,8 @@ begin
     PTA_BC3: Result := 'BC3';
     PTA_BC4: Result := 'BC4';
     PTA_BC5: Result := 'BC5';
+    PTA_BC6H: Result := 'BC6H';
+    PTA_BC6HS: Result := 'BC6H signed';
     PTA_BC7: Result := 'BC7';
   else Result := '?';
   end;

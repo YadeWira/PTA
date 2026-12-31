@@ -1,9 +1,11 @@
-{ pta1 and bcx1 against the vectors in pas/tests/vectors: each .bc7 (named
+{ pta1, bcx1 and bch1 against the vectors in pas/tests/vectors: each .bc7 (named
   kind_WxH_mips) codes to the very bytes of its .pta1, and each .bin (named
   kind_bcN_WxH_mips) to those of its .bcx, on every CPU path, and decodes
-  back. All synthetic. The .pta1 and .bcx are the C reference coders'.
+  back; each kind_bc6_WxH_mips.bin (bc6s: signed) to those of its .bch. All
+  synthetic. The .pta1, .bcx and .bch are the C reference coders'.
     test_model [vector folder]
-    test_model c|d WxH,mips in out    one texture, coded stream only }
+    test_model c|d WxH,mips in out [format]
+                                      one texture, coded stream only }
 program test_model;
 
 {$I pta.inc}
@@ -18,6 +20,8 @@ const
     this coder's (the .pta1 files are the reference coder's). }
   SPLIT_SIZE = 133233;
   SPLIT_HASH = '86c1725e01950a7999e31ffddf184fa9';
+  BCH_SPLIT_SIZE = 32374;
+  BCH_SPLIT_HASH = 'e73de6d7b6ddf73b4e5a071e8f49788d';
   BCX_SPLIT_SIZE = 223103;
   BCX_SPLIT_HASH = '94105f1d3408df64cb3cf84657377643';
 
@@ -92,7 +96,8 @@ begin
     parts.DelimitedText := name;
     if parts.Count = 4 then begin
       Check(Geometry(parts[2] + ',' + parts[3], g), name + ': the name');
-      g.format := StrToIntDef(Copy(parts[1], 3, 1), 0);
+      if parts[1] = 'bc6s' then g.format := PTA_BC6HS
+      else g.format := StrToIntDef(Copy(parts[1], 3, 1), 0);
     end else
       Check((parts.Count = 3) and Geometry(parts[1] + ',' + parts[2], g), name + ': the name');
   finally
@@ -138,7 +143,9 @@ begin
       r := PtaModelDecode(PtaModelCodec(g.format), g, nil, 0, @back[0], Length(back))
     else
       r := PtaModelDecode(PtaModelCodec(g.format), g, @q[0], Length(q), @back[0], Length(back));
-    Check(r in [msOK, msData], name + ': damaged stream ' + IntToStr(k));
+    { a cut stream ends early, and the decoder says so instead of going on }
+    if k mod 3 = 0 then Check(r = msData, name + ': cut stream ' + IntToStr(k))
+    else Check(r in [msOK, msData], name + ': damaged stream ' + IntToStr(k));
   end;
 end;
 
@@ -232,20 +239,82 @@ begin
   end;
 end;
 
+{ bch1: the counts of its stripes, and the pinned bytes of a signed BC6H
+  texture of two stripes and a tail on every CPU path }
+procedure SegmentedBch;
+var g: TPtaGeom; d, z, back: TBytes; p: TCpuPath; i: SizeInt; k: Integer; path, hex: string; h: THash16;
+
+  procedure Cut(w, hh: LongWord; mips, segments, stripes: Integer);
+  begin
+    g.width := w; g.height := hh; g.mips := mips;
+    Check((PtaModelSegments(g) = segments) and (PtaModelStripes(g) = stripes),
+      Format('bc6 %dx%d,%d: %d segments, %d stripes', [w, hh, mips, PtaModelSegments(g), PtaModelStripes(g)]));
+  end;
+
+begin
+  g := Default(TPtaGeom);
+  g.format := PTA_BC6H;
+  Cut(1024, 1024, 11, 1, 1);
+  Cut(1024, 1032, 11, 3, 2);
+  Cut(1024, 1032, 1, 2, 2);
+  Cut(2048, 2048, 12, 5, 4);
+
+  g.format := PTA_BC6HS;
+  g.width := 1024; g.height := 1032; g.mips := 11;
+  d := nil;
+  SetLength(d, PtaGeomBytes(g));      { zeros, and every 16th block an uneven one }
+  i := 0;
+  while i < Length(d) do begin
+    for k := 0 to 15 do d[i + k] := Byte((i shr 8) * (2 * k + 1) + k * 37);
+    Inc(i, 256);
+  end;
+  for p := Low(TCpuPath) to High(TCpuPath) do begin
+    if not SetCpuPath(p) then Continue;
+    path := 'bch split on ' + CPU_PATH_NAMES[p];
+    Check(Encode(g, d, z) = msOK, path + ': encode');
+    h := Blake3_128(z);
+    hex := '';
+    for k := 0 to High(h) do hex := hex + LowerCase(IntToHex(h[k], 2));
+    Check((Length(z) = BCH_SPLIT_SIZE) and (hex = BCH_SPLIT_HASH), path + ': ' + IntToStr(Length(z)) + ' B, ' + hex);
+    back := nil;
+    SetLength(back, Length(d));
+    Check((PtaModelDecode(PTA_CODEC_BCH1, g, @z[0], Length(z), @back[0], Length(back)) = msOK)
+      and Same(back, d), path + ': decode');
+  end;
+end;
+
+{ the BC6H parser and packer: any 16 bytes come back, in every mode }
+procedure Repack;
+var a, b: array[0..15] of Byte; n, k, mode: Integer; bad: Integer;
+const MV: array[0..17] of Byte = (0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
+begin
+  RandSeed := 6;
+  bad := 0;
+  for n := 0 to 180000 - 1 do begin
+    mode := n mod 18;
+    for k := 0 to 15 do a[k] := Random(256);
+    if mode < 2 then a[0] := (a[0] and $FC) or MV[mode] else a[0] := (a[0] and $E0) or MV[mode];
+    PtamhRepack(@a[0], @b[0]);
+    if not CompareMem(@a[0], @b[0], 16) then Inc(bad);
+  end;
+  Check(bad = 0, 'BC6H blocks that do not come back: ' + IntToStr(bad));
+end;
+
 procedure One;
 var g: TPtaGeom; d, z: TBytes;
 begin
-  if (ParamCount <> 4) or not Geometry(ParamStr(2), g) then begin
+  if (ParamCount < 4) or not Geometry(ParamStr(2), g) then begin
     Writeln(StdErr, 'test_model c|d WxH,mips in out');
     Halt(2);
   end;
+  if ParamCount >= 5 then g.format := StrToIntDef(ParamStr(5), 0);
   d := Load(ParamStr(3));
   if ParamStr(1) = 'c' then begin
     if (QWord(Length(d)) <> PtaGeomBytes(g)) or (Encode(g, d, z) <> msOK) then Halt(1);
   end else begin
     z := nil;
     SetLength(z, PtaGeomBytes(g));
-    if PtaModelDecode(PTA_CODEC_PTA1, g, @d[0], Length(d), @z[0], Length(z)) <> msOK then Halt(1);
+    if PtaModelDecode(PtaModelCodec(g.format), g, @d[0], Length(d), @z[0], Length(z)) <> msOK then Halt(1);
   end;
   Save(ParamStr(4), z);
 end;
@@ -266,13 +335,18 @@ begin
   end;
   if FindFirst(dir + '*.bin', faAnyFile, r) = 0 then begin
     repeat
-      Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bcx', PTA_CODEC_BCX1);
+      if Pos('_bc6', r.Name) > 0 then
+        Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bch', PTA_CODEC_BCH1)
+      else
+        Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bcx', PTA_CODEC_BCX1);
     until FindNext(r) <> 0;
     FindClose(r);
   end;
   Check(checks > 0, 'no vectors in ' + dir);
   Segmented;
   SegmentedBcx;
+  SegmentedBch;
+  Repack;
   RandSeed := 12345;
   g := Default(TPtaGeom);
   g.format := PTA_BC7;
@@ -286,6 +360,13 @@ begin
     Damage(dir, 'rand_bc' + IntToStr(k) + '_33x17_1', '.bin', '.bcx', g);
     g.width := 64; g.height := 64; g.mips := 7;
     Damage(dir, 'ramp_bc' + IntToStr(k) + '_64x64_7', '.bin', '.bcx', g);
+  end;
+  for k := 0 to 1 do begin
+    if k = 0 then g.format := PTA_BC6H else g.format := PTA_BC6HS;
+    g.width := 33; g.height := 17; g.mips := 1;
+    Damage(dir, 'rand_bc6' + Copy('s', 1, k) + '_33x17_1', '.bin', '.bch', g);
+    g.width := 64; g.height := 64; g.mips := 7;
+    Damage(dir, 'ramp_bc6' + Copy('s', 1, k) + '_64x64_7', '.bin', '.bch', g);
   end;
   Writeln('test_model: ', checks - fails, ' of ', checks, ' checks passed');
   if fails > 0 then Halt(1);

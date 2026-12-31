@@ -267,6 +267,17 @@ begin
       raw.format := PTA_BC4;
       raw.geom.width := 64; raw.geom.height := 64; raw.geom.mips := 1;
     end;
+    11: begin                                                   { DX10, BC6H unsigned }
+      data := SampleDds(32, 32, 6, 2, False, 3, 5);
+      Set32(data, 128, 95);
+      Halves(data, 148);
+    end;
+    12: begin                                                   { raw BC6H signed }
+      data := SampleHalves(64 * 64);
+      raw.kind := riRaw;
+      raw.format := PTA_BC6HS;
+      raw.geom.width := 64; raw.geom.height := 64; raw.geom.mips := 1;
+    end;
   else
     begin                                                       { DX10, BC5 signed }
       data := SampleDds(32, 32, 6, 2, False, 3, 5);

@@ -31,7 +31,7 @@ function WrapDetect(const d: TBytes; out lay: TPtaLayout; out why: string): TWra
   why. False: the caller's geometry does not fit the data, `err` says so. }
 function LayoutFor(const d: TBytes; const raw: TRawInput; out lay: TPtaLayout; out note, err: string): Boolean;
 
-{ "bc1" to "bc5" or "bc7" (--format) }
+{ "bc1" to "bc7", "bc6h" and "bc6hs" (signed) (--format) }
 function ParseFormat(const s: string; out f: Byte): Boolean;
 { "WxH" or "WxH,mips" (BC7 until the caller sets the format) }
 function ParseRawSpec(const s: string; out g: TPtaGeom): Boolean;
@@ -107,7 +107,9 @@ var v: string;
 begin
   v := LowerCase(s);
   f := 0;
-  if (Length(v) = 3) and (Copy(v, 1, 2) = 'bc') and (v[3] in ['1'..'5', '7']) then f := Ord(v[3]) - Ord('0');
+  if (Length(v) = 3) and (Copy(v, 1, 2) = 'bc') and (v[3] in ['1'..'5', '7']) then f := Ord(v[3]) - Ord('0')
+  else if v = 'bc6h' then f := PTA_BC6H
+  else if v = 'bc6hs' then f := PTA_BC6HS;
   Result := f <> 0;
 end;
 

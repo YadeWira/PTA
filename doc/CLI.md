@@ -19,7 +19,7 @@ pta --version, -V           the build and the system
 |---|---|
 | `--raw=WxH[,mips]` | `a`, `info`, `report`, `bench`: each input is one headerless texture of that geometry (mips: 1) |
 | `--index=FILE.csv` | the same commands, one input: a header line, then `width,height,mips,offset,name` rows; contiguous from 0, covering the file. Names are not stored |
-| `--format=bcN` | the block format of `--raw` and `--index`, one for all the textures: `bc1` to `bc5` or `bc7` (bc7) |
+| `--format=bcN` | the block format of `--raw` and `--index`, one for all the textures: `bc1` to `bc5`, `bc6h` (unsigned), `bc6hs` (signed) or `bc7` (bc7) |
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory |
 | `-f`, `--force` | replace an existing output, only with something that verified; never an input |
@@ -58,7 +58,7 @@ exit 1; with little memory fewer threads are used.
 
 Detection is by content, never by name. DDS (DX10 header, or the old fourCC
 `DXT1`..`DXT5`, `ATI1`, `ATI2`, `BC4U`, `BC4S`, `BC5U`, `BC5S`), KTX 1 and
-KTX 2 with BC1 to BC5 or BC7 blocks are taken; anything else is stored as it is, and `a` says why.
+KTX 2 with BC1 to BC7 blocks are taken (BC6H: DXGI 94 to 96, GL `0x8E8E`/`0x8E8F`, `vkFormat` 143/144); anything else is stored as it is, and `a` says why.
 Without `--raw` or `--index` a headerless file is stored. With them, a size
 that does not match the geometry is an error, and nothing is written. `x`
 gives back the file as it was.

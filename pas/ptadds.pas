@@ -1,5 +1,5 @@
-{ DDS: a 2D texture, texture array or cube map with BC1 to BC5 or BC7
-  blocks, named by a DX10 header (DXGI 70..84, 97..99) or, for BC1 to BC5, by
+{ DDS: a 2D texture, texture array or cube map with BC1 to BC7 blocks,
+  named by a DX10 header (DXGI 70..84, 94..99) or, for BC1 to BC5, by
   the old fourCC (DXT1..DXT5, ATI1, ATI2, BC4U, BC4S, BC5U, BC5S). UNORM,
   sRGB and SNORM are the same to the coder. The header, and whatever follows the last level,
   are wrapper bytes: nothing is rebuilt from parsed fields. }
@@ -62,7 +62,7 @@ begin
       $31495441, $55344342, $53344342: format := PTA_BC4;             { ATI1, BC4U, BC4S }
       $32495441, $55354342, $53354342: format := PTA_BC5;             { ATI2, BC5U, BC5S }
     else
-      Exit(No('DDS: not a block format PTA takes (BC1 to BC5, BC7)'));
+      Exit(No('DDS: not a block format PTA takes (BC1 to BC7)'));
     end;
     caps2 := Le32(d, 112);
     if caps2 and CAPS2_VOLUME <> 0 then Exit(No('DDS: not a 2D texture (volume)'));
@@ -82,6 +82,8 @@ begin
       76..78: format := PTA_BC3;
       79..81: format := PTA_BC4;
       82..84: format := PTA_BC5;
+      94, 95: format := PTA_BC6H;       { typeless and UF16 }
+      96: format := PTA_BC6HS;          { SF16 }
       97..99: format := PTA_BC7;
     else
       Exit(No('DDS: not a block format PTA takes (DXGI format ' + IntToStr(dxgi) + ')'));

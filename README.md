@@ -6,7 +6,7 @@ libraries.
 
 | Component | Status |
 |---|---|
-| CI | not run yet |
+| CI | [![CI](https://github.com/YadeWira/PTA/actions/workflows/ci.yml/badge.svg)](https://github.com/YadeWira/PTA/actions/workflows/ci.yml) (Linux x64 and ARM64) |
 | Latest release | none yet (in development) |
 
     pta a tex.dds     # -> tex.pta, 61% to 84% smaller on the sets below

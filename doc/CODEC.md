@@ -1,4 +1,8 @@
-# pta1: the BC7 codec
+# The codecs
+
+`pta1` codes BC7; [`bcx1`](#bcx1-bc1-to-bc5) codes BC1 to BC5.
+
+## pta1: BC7
 
 `pas/ptamodel.pas` (with `pas/ptamtab.inc`) is the normative text; this file
 explains it. Coder and decoder are one code path. Integers only, no library
@@ -17,18 +21,21 @@ texture are pinned by a hash in `test_model`, from the Pascal coder.
 
 A texture is coded as one or more segments, each a stream with a model of its
 own. With `bw x bh` blocks in level 0, a stripe is `H` block rows of it, `H`
-the smallest power of two from 8 up with `H * bw >= 65536`. If `bh <= H` the
+the smallest power of two from 8 up with `H * bw >= 65536` for pta1, `H * bw >= 262144`
+for bcx1. If `bh <= H` the
 texture is one segment. Otherwise there are `ceil(bh / H)` stripes; stripe `k`
 holds, of each level `l <= min(log2 H, mips - 1)`, block rows `k * (H >> l)`
 up to `(k + 1) * (H >> l)` (as far as the level goes), largest level first.
 The remaining levels, if any, make one more segment. Within a segment nothing
 above its first row of a level is used (no top block, no pixels above).
 Stripes are independent; the last segment reads the parent level they wrote.
-2048x2048: 4 stripes and the tail; 1024x1024 and smaller: one segment.
+2048x2048: pta1 4 stripes and the tail, bcx1 one segment; 4096x4096: bcx1 4 stripes and
+the tail; 1024x1024 and smaller: one segment.
 
 ## Interface
 
-    PtamSegments, PtamStripes      how many segments, how many independent
+    PtamSegments, PtamStripes      how many segments, how many independent (PtamxSegments,
+                                   PtamxStripes: BC1 to BC5)
     PtamSegBytes, PtamSegWorkspace a segment's block bytes and workspace
     PtamEncodeSeg(..., kern)       PTAM_OK | PTAM_NOT_SMALLER (more than cap) | PTAM_INTERNAL
     PtamDecodeSeg(..., kern)       PTAM_OK | PTAM_DATA
@@ -132,9 +139,61 @@ the level and three of its parent, painted again from the parent's blocks.
 Largest segment of a square texture with mips: 256: 4.4 MB, 512: 14 MB, 1024
 and up: 52 to 53 MB.
 
+## bcx1: BC1 to BC5
+
+`pas/ptambcx.inc`, part of `ptamodel`, is the normative text. It was written
+first as a C model; the Pascal code writes the same streams on the 65
+synthetic vectors (`pas/tests/vectors/*.bin` and `*.bcx`). Coder, counters,
+mixers, final mixer, direct inputs and kernels are pta1's. Segments are cut by
+pta1's rule with stripes of 262144 blocks, of 8 or 16 bytes (Segments). The
+dictionary below and all adaptive state belong to a segment's model; a stripe's
+top edge is treated as the picture's edge.
+
+Stripes cost some size, which is why bcx1's are large. With pta1's 65536 blocks
+the 2048x2048 textures came out, against one segment a texture, +0.5% to +1.4%
+larger on CC0 BC1 to BC3, +41% on two CC0 BC4 and +24% on one CC0 BC5 (small
+outputs), +20% and +0.6% on generated BC5 and BC4 ones. A 2048x2048 texture is
+now one segment, coded on one thread; what stripes cost on a 4096x4096 one was
+not measured.
+
+A block is one or two halves of 8 bytes, coded one after the other:
+
+| format | half 1 | half 2 |
+|---|---|---|
+| BC1 | colour (with the three colour mode) | |
+| BC2 | explicit alpha | colour (always four) |
+| BC3 | scalar alpha | colour (always four) |
+| BC4 | scalar (R) | |
+| BC5 | scalar (R) | scalar (G) |
+
+For a half:
+
+1. `same as left?`, `same as top?`, `same as the candidate?` (the 8 bytes
+   exactly). The candidate is the half that followed the last time after the
+   left (else the top) neighbour: a dictionary of 2^14 entries per half and
+   neighbour, not checked for collisions (the candidate is a real half anyway).
+2. Unless explicit: the mode bit (`c0 <= c1` or `a0 <= a1`).
+3. Unless explicit: the endpoints. Channels G, R, B; endpoint 0 whole, then 1;
+   each value MSB first with up to 11 predictions, as pta1's. A scalar's order
+   is known from the mode, and the bits that follow from it are not coded.
+4. The 16 indices, coded as the rank in the palette (from endpoint 0 to
+   endpoint 1), with the nine pixel predictors of pta1. BC1's three colour
+   mode codes `transparent?` first.
+
+Every bit of the half is coded or implied, so any 8 bytes come back: `c0 ==
+c1`, the three colour order in BC2 and BC3, `a0 == a1`. SNORM blocks (BC4S,
+BC5S) come back exactly too; the model reads them as unsigned (their ratio was
+not measured).
+
+Contexts, their order and the mixer selectors are in `BcxHalf`,
+`BcxEndpoints` and `BcxIndices`. Counters per context: `2^tlog`, `tlog =
+clamp(ceil(log2(halves of the segment)) + 3, 12, 20)`. A segment's model also
+holds the dictionary (590 KB) and two block rows of pixels of the level and
+three of its parent.
+
 ## Files
 
-`pas/ptamodel.pas`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
+`pas/ptamodel.pas`; `pas/ptambcx.inc`; `tools/mkvectors_bcx.py`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
 `pas/ptablock.pas` (what the container sees); `pas/tests/test_model.pas`;
 `pas/tests/vectors/` (input `.bc7`, expected `.pta1`, name
 `kind_WxH_mips`), synthetic, made by `tools/mkvectors.py`.

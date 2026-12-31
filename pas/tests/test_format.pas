@@ -100,6 +100,27 @@ begin
     Check(Survives(hand, d), 'segmented textures: damage ' + IntToStr(i));
   end;
 
+  { the same for bcx1, whose stripes are larger }
+  geoms[0].width := 4096; geoms[0].height := 1032; geoms[0].mips := 13;
+  geoms[1].width := 4096; geoms[1].height := 1032; geoms[1].mips := 1;
+  geoms[0].format := PTA_BC1; geoms[1].format := PTA_BC5;
+  Check((PtaModelSegments(geoms[0]) = 3) and (PtaModelStripes(geoms[0]) = 2), 'segments of a BC1 4096x1032');
+  Check((PtaModelSegments(geoms[1]) = 2) and (PtaModelStripes(geoms[1]) = 2), 'segments of a BC5 4096x1032');
+  d := nil;
+  SetLength(d, PtaGeomBytes(geoms[0]) + PtaGeomBytes(geoms[1]));
+  i := 0;
+  while i < Length(d) do begin
+    d[i] := Byte(i div 8192);
+    Inc(i, 8);
+  end;
+  Check(WrapRaw(Length(d), geoms, lay, why), 'raw layout: ' + why);
+  RoundTrip(d, lay, 'segmented BC1 and BC5', pta);
+  for i := 1 to 12 do begin
+    hand := Copy(pta);
+    hand[Length(hand) * i div 13] := hand[Length(hand) * i div 13] xor $55;
+    Check(Survives(hand, d), 'segmented BC1 and BC5: damage ' + IntToStr(i));
+  end;
+
   { an exception inside the decoder is a bug, not damaged data }
   PtaTestDecodeBug := True;
   i := 0;

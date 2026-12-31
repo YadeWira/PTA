@@ -35,6 +35,7 @@ var
   { --raw, --index }
   rawInput: TRawInput;
   indexPath: string;
+  blockFormat: Byte;       { --format, 0 = not given }
   { the threads a file's textures get }
   codecThreads: Integer = 1;
   threads: Integer;
@@ -200,7 +201,7 @@ end;
 
 procedure Usage(code: Integer);
 begin
-  Writeln('pta ', PTA_VERSION, ' - lossless recompression of GPU block-compressed textures (BC7)');
+  Writeln('pta ', PTA_VERSION, ' - lossless recompression of GPU block-compressed textures (BC1 to BC5, BC7)');
   Writeln;
   Writeln('usage: pta a [options] FILE...      compress: tex.dds / .ktx / .ktx2 -> tex.pta');
   Writeln('       pta x [options] FILE...      extract:  tex.pta -> tex.dds (the original''s extension)');
@@ -215,9 +216,10 @@ begin
   Writeln('       pta selftest                 the synthetic samples inside pta');
   Writeln('       pta --version, -V            the build and the system');
   Writeln;
-  Writeln('  --raw=WxH[,mips]     a, info, report, bench: each input is one headerless BC7 texture');
+  Writeln('  --raw=WxH[,mips]     a, info, report, bench: each input is one headerless texture');
   Writeln('  --index=FILE.csv     a, info, report, bench: one headerless input; after a header line, rows of');
-  Writeln('                       width,height,mips,offset,name (BC7, contiguous)');
+  Writeln('                       width,height,mips,offset,name (contiguous)');
+  Writeln('  --format=bcN         the block format of --raw and --index: bc1 to bc5 or bc7 (bc7)');
   Writeln('  -o PATH              output name (one input), or directory (ends in / or exists)');
   Writeln('  --output-dir=DIR     output directory');
   Writeln('  -f, --force          replace an existing output (only with something that verified;');
@@ -307,7 +309,7 @@ begin
   command := cmNone; inputs := TStringList.Create;
   outArg := ''; outDir := ''; force := False; keepCorrupt := False; dryRun := False; quiet := False;
   noVerify := False; cleanTemps := False; maxOutputGiven := False; estimate := False;
-  rawInput := Default(TRawInput); indexPath := '';
+  rawInput := Default(TRawInput); indexPath := ''; blockFormat := 0;
   stats := False; jsonOut := False; withFile := False; runs := 3; runsGiven := False; thGiven := False;
   cpuGiven := False;
   threads := DefaultThreads;
@@ -355,7 +357,10 @@ begin
     else if (a = '-q') or (a = '--quiet') then quiet := True
     else if a = '--keep-corrupt' then keepCorrupt := True
     else if a = '--no-verify' then noVerify := True
-    else if Copy(a, 1, 6) = '--raw=' then begin
+    else if Copy(a, 1, 9) = '--format=' then begin
+      if not ParseFormat(Copy(a, 10, MaxInt), blockFormat) then
+        UsageError('--format: bc1, bc2, bc3, bc4, bc5 or bc7, not "' + Copy(a, 10, MaxInt) + '"');
+    end else if Copy(a, 1, 6) = '--raw=' then begin
       if rawInput.kind <> riNone then UsageError('one --raw or --index');
       if not ParseRawSpec(Copy(a, 7, MaxInt), rawInput.geom) then
         UsageError('--raw: WxH or WxH,mips within 65536 and the 1x1 level, not "' + Copy(a, 7, MaxInt) + '"');
@@ -405,6 +410,8 @@ begin
   if noVerify and (command <> cmCompress) then UsageError('--no-verify is for a');
   if (rawInput.kind <> riNone) and not (command in [cmCompress, cmInfo, cmReport, cmBench]) then
     UsageError('--raw and --index are for a, info, report and bench');
+  if (blockFormat <> 0) and (rawInput.kind = riNone) then UsageError('--format goes with --raw or --index');
+  rawInput.format := blockFormat;
   if (rawInput.kind = riIndex) and (inputs.Count <> 1) then UsageError('--index takes one input');
   if stats and not (command in [cmCompress, cmExtract, cmTest]) then UsageError('--stats is for a, x and t');
   if jsonOut and not (command in [cmCompress, cmExtract, cmTest, cmInfo, cmList]) then

@@ -24,6 +24,8 @@ def dds(w, h, m, data, dxgi=98):
 open('zero.dds','wb').write(dds(256, 256, 9, bytes(size(256,256,9))))
 open('noise.dds','wb').write(dds(32, 32, 6, random.randbytes(size(32,32,6))))
 open('bc1.dds','wb').write(dds(32, 32, 1, bytes(512), 71))
+open('bc6.dds','wb').write(dds(32, 32, 1, bytes(1024), 95))
+open('raw.bc4','wb').write(bytes(64 * 64 // 2))
 open('raw.bc7','wb').write(bytes(size(64,64,1)))
 open('two.bc7','wb').write(bytes(size(64,64,1) + size(16,8,2)))
 open('two.csv','w').write('width,height,mips,offset,name\n64,64,1,0,secretname\n16,8,2,%d,other\n' % size(64,64,1))
@@ -43,7 +45,7 @@ run 2 'raw and index' a --raw=64x64 --index=two.csv raw.bc7
 run 2 '--raw for x' x --raw=64x64 zero.dds
 run 2 'index with two inputs' a --index=two.csv two.bc7 raw.bc7
 
-for f in zero.dds noise.dds bc1.dds junk.txt empty; do
+for f in zero.dds noise.dds bc1.dds bc6.dds junk.txt empty; do
   cp "$f" keep
   run 0 "a $f" a "$f"
   p=${f%.*}.pta
@@ -56,8 +58,17 @@ for f in zero.dds noise.dds bc1.dds junk.txt empty; do
   run 0 "info $p" info "$p"
   run 0 "info $f" info "$f"
 done
-run 0 'a bc1 again' a -f bc1.dds
-grep -q 'BC1 to BC3' out.txt; ok $? 'bc1 says why it is stored'
+run 0 'a bc6 again' a -f bc6.dds
+grep -q 'not a block format' out.txt; ok $? 'bc6h says why it is stored'
+run 0 'list bc1' list bc1.pta
+grep -q 'BC1' out.txt || { "$PTA" info bc1.pta | grep -q BC1; }; ok $? 'bc1 is coded as bc1'
+run 2 'bad format' a --format=bc6 --raw=64x64 raw.bc4
+run 2 'format without raw' a --format=bc4 zero.dds
+run 0 'raw bc4' a --format=bc4 --raw=64x64 raw.bc4
+run 0 'raw bc4 x' x raw.pta --output-dir=x
+cmp -s raw.bc4 x/raw.bc4; ok $? 'raw bc4 comes back'
+run 1 'raw bc3 size' a -f --format=bc3 --raw=64x64 raw.bc4
+rm -f raw.pta
 run 1 'no overwrite' a zero.dds
 run 0 'overwrite' a -f zero.dds
 run 1 'input is the output' a -f zero.pta -o zero.pta

@@ -22,6 +22,10 @@ function SampleModes(n: SizeInt): TBytes;
 function SampleKtx1(w, h, mips, layers, faces, seed: LongWord): TBytes;
 { levels smallest first, as usual, aligned to 16 }
 function SampleKtx2(w, h, mips, layers, faces, seed: LongWord): TBytes;
+{ n bytes of BC1 to BC5 blocks: a few, repeating with small changes }
+function SampleHalves(n: SizeInt): TBytes;
+{ a DDS with the old 128-byte header and a fourCC; cube: six faces }
+function SampleFourCC(const fourcc: string; format: Byte; w, h, mips: LongWord; cube: Boolean): TBytes;
 
 function RunSelftest(quiet: Boolean; onePath: Boolean = False; only: TCpuPath = cpPlain): Integer;
 
@@ -72,6 +76,19 @@ begin
     m := (i div 5) mod 9;
     for k := 0 to 15 do Result[i * 16 + k] := pool[m, k];
     if i and 3 = 0 then Result[i * 16 + 15] := Byte(i shr 2);
+  end;
+end;
+
+function SampleHalves(n: SizeInt): TBytes;
+var pool: TBytes; i: SizeInt; m, k: Integer;
+begin
+  pool := SampleBlocks(7 * 8, 0);
+  Result := nil;
+  SetLength(Result, n);
+  for i := 0 to n div 8 - 1 do begin
+    m := (i div 3) mod 7;
+    for k := 0 to 7 do Result[i * 8 + k] := pool[m * 8 + k];
+    if i and 3 = 0 then Result[i * 8 + 6] := Byte(i shr 2);
   end;
 end;
 
@@ -189,6 +206,36 @@ begin
   end;
 end;
 
+function SampleFourCC(const fourcc: string; format: Byte; w, h, mips: LongWord; cube: Boolean): TBytes;
+var g: TPtaGeom; size: SizeInt; i: Integer; blocks: TBytes;
+begin
+  g.format := format; g.level := 0; g.width := w; g.height := h; g.mips := mips;
+  size := PtaGeomBytes(g);
+  if cube then size := size * 6;
+  Result := nil;
+  SetLength(Result, 128 + size);
+  Set32(Result, 0, $20534444);
+  Set32(Result, 4, 124);
+  Set32(Result, 8, $000A1007);
+  Set32(Result, 12, h);
+  Set32(Result, 16, w);
+  Set32(Result, 28, mips);
+  Set32(Result, 76, 32);
+  Set32(Result, 80, 4);
+  for i := 0 to 3 do Result[84 + i] := Ord(fourcc[i + 1]);
+  if cube then Set32(Result, 112, $FE00);
+  blocks := SampleHalves(size);
+  Move(blocks[0], Result[128], size);
+end;
+
+{ the sample blocks after `head` bytes replaced by BC1 to BC5 ones }
+procedure Halves(var d: TBytes; head: SizeInt);
+var b: TBytes;
+begin
+  b := SampleHalves(Length(d) - head);
+  Move(b[0], d[head], Length(b));
+end;
+
 procedure SelftestSample(k: Integer; out data: TBytes; out raw: TRawInput);
 begin
   raw := Default(TRawInput);
@@ -206,8 +253,26 @@ begin
       raw.kind := riRaw;
       raw.geom.format := PTA_BC7; raw.geom.width := 96; raw.geom.height := 64; raw.geom.mips := 7;
     end;
+    5: data := SampleDds(16, 16, 5, 1, False, 0, 0);
+    6: data := SampleFourCC('DXT1', PTA_BC1, 64, 48, 7, False);
+    7: data := SampleFourCC('DXT3', PTA_BC2, 32, 32, 6, True);
+    8: begin                                                    { KTX 1, BC3 }
+      data := SampleKtx1(64, 32, 1, 0, 1, 9);
+      Set32(data, 28, $83F3);
+      Halves(data, 64 + 8 + 4);
+    end;
+    9: begin                                                    { raw BC4 }
+      data := SampleHalves(64 * 64 div 2);
+      raw.kind := riRaw;
+      raw.format := PTA_BC4;
+      raw.geom.width := 64; raw.geom.height := 64; raw.geom.mips := 1;
+    end;
   else
-    data := SampleDds(16, 16, 5, 1, False, 0, 0);
+    begin                                                       { DX10, BC5 signed }
+      data := SampleDds(32, 32, 6, 2, False, 3, 5);
+      Set32(data, 128, 84);
+      Halves(data, 148);
+    end;
   end;
 end;
 

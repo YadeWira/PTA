@@ -329,15 +329,15 @@ begin
     t.geom.width := U32;
     t.geom.height := U32;
     t.codedLen := U32;
-    if not (t.geom.format in [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC7]) then
+    if not (t.geom.format in PTA_FORMATS) then
       raise EPtaNewer.Create('written by a newer PTA (unknown block format)');
-    if t.codec > PTA_CODEC_PTA1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
+    if t.codec > PTA_CODEC_BCX1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
     if z <> 0 then raise EPtaNewer.Create('written by a newer PTA (unknown coding level)');
     if not PtaGeomValid(t.geom) then raise EPtaData.Create('bad texture geometry');
     bytes := PtaGeomBytes(t.geom);
     if (bytes > c.origSize) or (t.codedLen > bytes) then raise EPtaData.Create('bad texture size');
     if (t.codec = PTA_CODEC_STORED) and (t.codedLen <> bytes) then raise EPtaData.Create('bad stored texture size');
-    if (t.codec = PTA_CODEC_PTA1) and (t.geom.format <> PTA_BC7) then raise EPtaData.Create('codec does not take the format');
+    if (t.codec <> PTA_CODEC_STORED) and (t.codec <> PtaModelCodec(t.geom.format)) then raise EPtaData.Create('codec does not take the format');
     c.textures[k] := t;
     c.layout.textures[k] := t.geom;
   end;
@@ -597,7 +597,7 @@ begin
     Move(pta[codedAt[i]], blocks[at[t]], len[t]);
     status[i] := msOK;
   end else
-    status[i] := PtaModelDecodeSegIn(ws[slot], PTA_CODEC_PTA1, geoms[t], items[i].seg, pta + codedAt[i],
+    status[i] := PtaModelDecodeSegIn(ws[slot], codec[t], geoms[t], items[i].seg, pta + codedAt[i],
                                      codedLen[i], blocks + at[t], len[t]);
 end;
 

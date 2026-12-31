@@ -1,6 +1,7 @@
-{ pta1 against the vectors in pas/tests/vectors: each .bc7 (synthetic,
-  named kind_WxH_mips) codes to the very bytes of its .pta1, on every CPU
-  path, and decodes back. The .pta1 are the reference coder's.
+{ pta1 and bcx1 against the vectors in pas/tests/vectors: each .bc7 (named
+  kind_WxH_mips) codes to the very bytes of its .pta1, and each .bin (named
+  kind_bcN_WxH_mips) to those of its .bcx, on every CPU path, and decodes
+  back. All synthetic. The .pta1 and .bcx are the C reference coders'.
     test_model [vector folder]
     test_model c|d WxH,mips in out    one texture, coded stream only }
 program test_model;
@@ -17,6 +18,8 @@ const
     this coder's (the .pta1 files are the reference coder's). }
   SPLIT_SIZE = 133233;
   SPLIT_HASH = '86c1725e01950a7999e31ffddf184fa9';
+  BCX_SPLIT_SIZE = 223103;
+  BCX_SPLIT_HASH = '94105f1d3408df64cb3cf84657377643';
 
 function Load(const f: string): TBytes;
 var s: TFileStream;
@@ -80,26 +83,30 @@ begin
   Result := (Length(a) = Length(b)) and ((Length(a) = 0) or CompareMem(@a[0], @b[0], Length(a)));
 end;
 
-procedure Vector(const dir, name: string);
+procedure Vector(const dir, name, inExt, outExt: string; codec: Byte);
 var g: TPtaGeom; d, want, z, back: TBytes; parts: TStringList; p: TCpuPath; n: SizeUInt; path: string;
 begin
   parts := TStringList.Create;
   try
     parts.Delimiter := '_';
     parts.DelimitedText := name;
-    Check((parts.Count = 3) and Geometry(parts[1] + ',' + parts[2], g), name + ': the name');
+    if parts.Count = 4 then begin
+      Check(Geometry(parts[2] + ',' + parts[3], g), name + ': the name');
+      g.format := StrToIntDef(Copy(parts[1], 3, 1), 0);
+    end else
+      Check((parts.Count = 3) and Geometry(parts[1] + ',' + parts[2], g), name + ': the name');
   finally
     parts.Free;
   end;
-  d := Load(dir + name + '.bc7');
-  want := Load(dir + name + '.pta1');
+  d := Load(dir + name + inExt);
+  want := Load(dir + name + outExt);
   for p := Low(TCpuPath) to High(TCpuPath) do begin
     if not SetCpuPath(p) then Continue;
     path := name + ' on ' + CPU_PATH_NAMES[p];
     Check((Encode(g, d, z) = msOK) and Same(z, want), path + ': encode');
     back := nil;
     SetLength(back, Length(d));
-    Check((PtaModelDecode(PTA_CODEC_PTA1, g, @want[0], Length(want), @back[0], Length(back)) = msOK)
+    Check((PtaModelDecode(codec, g, @want[0], Length(want), @back[0], Length(back)) = msOK)
       and Same(back, d), path + ': decode');
     { an output that does not fit is refused, with nothing written past it }
     if Length(want) > 1 then begin
@@ -112,11 +119,11 @@ begin
 end;
 
 { cut, flipped and random streams: any answer but a crash }
-procedure Damage(const dir, name: string; const g: TPtaGeom);
+procedure Damage(const dir, name, inExt, outExt: string; const g: TPtaGeom);
 var d, z, q, back: TBytes; i, k: Integer; r: TPtaModelStatus;
 begin
-  d := Load(dir + name + '.bc7');
-  z := Load(dir + name + '.pta1');
+  d := Load(dir + name + inExt);
+  z := Load(dir + name + outExt);
   back := nil;
   SetLength(back, Length(d));
   for k := 0 to 299 do begin
@@ -128,9 +135,9 @@ begin
       for i := 0 to High(q) do q[i] := Random(256);
     end;
     if Length(q) = 0 then
-      r := PtaModelDecode(PTA_CODEC_PTA1, g, nil, 0, @back[0], Length(back))
+      r := PtaModelDecode(PtaModelCodec(g.format), g, nil, 0, @back[0], Length(back))
     else
-      r := PtaModelDecode(PTA_CODEC_PTA1, g, @q[0], Length(q), @back[0], Length(back));
+      r := PtaModelDecode(PtaModelCodec(g.format), g, @q[0], Length(q), @back[0], Length(back));
     Check(r in [msOK, msData], name + ': damaged stream ' + IntToStr(k));
   end;
 end;
@@ -171,6 +178,60 @@ begin
   end;
 end;
 
+{ bcx1 cuts larger stripes than pta1: the counts for every format, and the
+  pinned bytes of a BC1 texture of two stripes and a tail on every CPU path }
+procedure SegmentedBcx;
+var g: TPtaGeom; d, z, back: TBytes; p: TCpuPath; i: SizeInt; k, f: Integer; seed: LongWord; path, hex: string; h: THash16;
+
+  procedure Cut(w, hh: LongWord; mips, segments, stripes: Integer);
+  begin
+    g.width := w; g.height := hh; g.mips := mips;
+    Check((PtaModelSegments(g) = segments) and (PtaModelStripes(g) = stripes),
+      Format('bc%d %dx%d,%d: %d segments, %d stripes', [g.format, w, hh, mips,
+        PtaModelSegments(g), PtaModelStripes(g)]));
+  end;
+
+begin
+  g := Default(TPtaGeom);
+  for f := PTA_BC1 to PTA_BC5 do begin
+    g.format := f;
+    Cut(2048, 2048, 12, 1, 1);
+    Cut(4096, 1024, 13, 1, 1);
+    Cut(4096, 1032, 13, 3, 2);
+    Cut(4096, 1032, 1, 2, 2);
+    Cut(4096, 4096, 13, 5, 4);
+  end;
+  g.format := PTA_BC7;
+  Cut(2048, 2048, 12, 5, 4);
+
+  g.format := PTA_BC1;
+  g.width := 4096; g.height := 1032; g.mips := 13;
+  d := nil;
+  SetLength(d, PtaGeomBytes(g));      { zeros, and every 7th block an uneven one }
+  seed := 1;
+  i := 0;
+  while i < Length(d) do begin
+    for k := 0 to 7 do begin
+      seed := (seed * 75 + 74) mod 65537;
+      if (k < 4) or (i mod 448 = 0) then d[i + k] := Byte(seed shr 8) else d[i + k] := Byte(i shr 12);
+    end;
+    Inc(i, 56);
+  end;
+  for p := Low(TCpuPath) to High(TCpuPath) do begin
+    if not SetCpuPath(p) then Continue;
+    path := 'bcx split on ' + CPU_PATH_NAMES[p];
+    Check(Encode(g, d, z) = msOK, path + ': encode');
+    h := Blake3_128(z);
+    hex := '';
+    for k := 0 to High(h) do hex := hex + LowerCase(IntToHex(h[k], 2));
+    Check((Length(z) = BCX_SPLIT_SIZE) and (hex = BCX_SPLIT_HASH), path + ': ' + IntToStr(Length(z)) + ' B, ' + hex);
+    back := nil;
+    SetLength(back, Length(d));
+    Check((PtaModelDecode(PTA_CODEC_BCX1, g, @z[0], Length(z), @back[0], Length(back)) = msOK)
+      and Same(back, d), path + ': decode');
+  end;
+end;
+
 procedure One;
 var g: TPtaGeom; d, z: TBytes;
 begin
@@ -189,7 +250,7 @@ begin
   Save(ParamStr(4), z);
 end;
 
-var dir: string; r: TSearchRec; g: TPtaGeom;
+var dir: string; r: TSearchRec; g: TPtaGeom; k: Integer;
 begin
   if (ParamStr(1) = 'c') or (ParamStr(1) = 'd') then begin
     One;
@@ -199,19 +260,33 @@ begin
   else dir := 'pas/tests/vectors/';
   if FindFirst(dir + '*.bc7', faAnyFile, r) = 0 then begin
     repeat
-      Vector(dir, ChangeFileExt(r.Name, ''));
+      Vector(dir, ChangeFileExt(r.Name, ''), '.bc7', '.pta1', PTA_CODEC_PTA1);
+    until FindNext(r) <> 0;
+    FindClose(r);
+  end;
+  if FindFirst(dir + '*.bin', faAnyFile, r) = 0 then begin
+    repeat
+      Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bcx', PTA_CODEC_BCX1);
     until FindNext(r) <> 0;
     FindClose(r);
   end;
   Check(checks > 0, 'no vectors in ' + dir);
   Segmented;
+  SegmentedBcx;
   RandSeed := 12345;
   g := Default(TPtaGeom);
   g.format := PTA_BC7;
   g.width := 52; g.height := 20; g.mips := 6;
-  Damage(dir, 'mixed_52x20_6', g);
+  Damage(dir, 'mixed_52x20_6', '.bc7', '.pta1', g);
   g.width := 64; g.height := 64; g.mips := 7;
-  Damage(dir, 'repeat_64x64_7', g);
+  Damage(dir, 'repeat_64x64_7', '.bc7', '.pta1', g);
+  for k := 1 to 5 do begin
+    g.format := k;
+    g.width := 33; g.height := 17; g.mips := 1;
+    Damage(dir, 'rand_bc' + IntToStr(k) + '_33x17_1', '.bin', '.bcx', g);
+    g.width := 64; g.height := 64; g.mips := 7;
+    Damage(dir, 'ramp_bc' + IntToStr(k) + '_64x64_7', '.bin', '.bcx', g);
+  end;
   Writeln('test_model: ', checks - fails, ' of ', checks, ' checks passed');
   if fails > 0 then Halt(1);
 end.

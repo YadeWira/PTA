@@ -72,6 +72,18 @@ function PtamEncodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src
 function PtamDecodeSeg(width, height: LongWord; mips: Integer; seg: LongInt; src: PByte; srcLen: SizeUInt;
   dst: PByte; ws: Pointer; kern: LongInt): Integer;
 
+{ The same for BC1 to BC5 (fmt 1 to 5, ptambcx.inc). The segments are cut
+  by PtamSegments' rule with larger stripes; a block has 8 bytes (BC1, BC4)
+  or 16. }
+function PtamxSegments(width, height: LongWord; mips: Integer): LongInt;
+function PtamxStripes(width, height: LongWord; mips: Integer): LongInt;
+function PtamxSegBytes(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtamxSegWorkspace(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtamxEncodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt; src, dst: PByte;
+  cap: SizeUInt; out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
+function PtamxDecodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt; src: PByte;
+  srcLen: SizeUInt; dst: PByte; ws: Pointer; kern: LongInt): Integer;
+
 implementation
 
 {$I ptamtab.inc}
@@ -85,7 +97,8 @@ const
   cNSF = 256;               { weight sets of the final mixer }
   cNP = 9;                  { pixel predictors }
   TLOG_MAX = 20;            { log2 of the slots per context }
-  SEG_BLOCKS = 65536;       { a stripe has at least these blocks of level 0 }
+  SEG_BLOCKS = 65536;       { a stripe of pta1 has at least these blocks of level 0 }
+  BCX_SEG_BLOCKS = 262144;  { and one of bcx1 these }
   CUR_ROWS = 8;             { pixel rows held of the level: two block rows }
   PAR_ROWS = 12;            { and of its parent: three block rows }
   TLOG_ADD = 3;
@@ -2713,13 +2726,13 @@ type
     stripe: LongInt;       { which stripe; -1: all the rows of its levels }
   end;
 
-procedure SegOf(width, height: LongWord; mips: Integer; seg: LongInt; out g: TSeg);
+procedure SegOf(width, height: LongWord; mips: Integer; minBlocks: LongWord; seg: LongInt; out g: TSeg);
 var bw, bh: LongWord; last: LongInt;
 begin
   bw := LevelBlocks(width, 0);
   bh := LevelBlocks(height, 0);
   g.h := 8;
-  while QWord(g.h) * bw < SEG_BLOCKS do g.h := g.h * 2;
+  while QWord(g.h) * bw < minBlocks do g.h := g.h * 2;
   g.stripes := LongInt((bh + LongWord(g.h) - 1) div LongWord(g.h));
   g.lo := 0;
   g.hi := mips - 1;
@@ -2748,26 +2761,46 @@ begin
   r1 := imin((g.stripe + 1) * step, bh);
 end;
 
-function PtamStripes(width, height: LongWord; mips: Integer): LongInt;
+function StripesAt(width, height: LongWord; mips: Integer; minBlocks: LongWord): LongInt;
 var g: TSeg;
 begin
-  SegOf(width, height, mips, 0, g);
+  SegOf(width, height, mips, minBlocks, 0, g);
   Result := imax(g.stripes, 1);
 end;
 
-function PtamSegments(width, height: LongWord; mips: Integer): LongInt;
+function SegmentsAt(width, height: LongWord; mips: Integer; minBlocks: LongWord): LongInt;
 var g: TSeg;
 begin
-  SegOf(width, height, mips, 0, g);
+  SegOf(width, height, mips, minBlocks, 0, g);
   if g.stripes <= 1 then Exit(1);
   Result := g.stripes;
   if g.hi < mips - 1 then Inc(Result);
 end;
 
-function SegBlocks(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtamStripes(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := StripesAt(width, height, mips, SEG_BLOCKS);
+end;
+
+function PtamSegments(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := SegmentsAt(width, height, mips, SEG_BLOCKS);
+end;
+
+function PtamxStripes(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := StripesAt(width, height, mips, BCX_SEG_BLOCKS);
+end;
+
+function PtamxSegments(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := SegmentsAt(width, height, mips, BCX_SEG_BLOCKS);
+end;
+
+function SegBlocks(width, height: LongWord; mips: Integer; minBlocks: LongWord; seg: LongInt): QWord;
 var g: TSeg; l, r0, r1: LongInt;
 begin
-  SegOf(width, height, mips, seg, g);
+  SegOf(width, height, mips, minBlocks, seg, g);
   Result := 0;
   for l := g.lo to g.hi do begin
     SegRows(g, height, l, r0, r1);
@@ -2777,14 +2810,14 @@ end;
 
 function PtamSegBytes(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
 begin
-  Result := SegBlocks(width, height, mips, seg) * 16;
+  Result := SegBlocks(width, height, mips, SEG_BLOCKS, seg) * 16;
 end;
 
 { the widths, in blocks, of the segment's two windows }
-procedure SegWidths(width, height: LongWord; mips: Integer; seg: LongInt; out bw, pbw: LongWord);
+procedure SegWidths(width, height: LongWord; mips: Integer; minBlocks: LongWord; seg: LongInt; out bw, pbw: LongWord);
 var g: TSeg;
 begin
-  SegOf(width, height, mips, seg, g);
+  SegOf(width, height, mips, minBlocks, seg, g);
   bw := LevelBlocks(width, g.lo);
   if g.lo > 0 then pbw := LevelBlocks(width, g.lo - 1) else pbw := bw;
 end;
@@ -2792,8 +2825,8 @@ end;
 function PtamSegWorkspace(width, height: LongWord; mips: Integer; seg: LongInt): QWord;
 var bw, pbw: LongWord;
 begin
-  SegWidths(width, height, mips, seg, bw, pbw);
-  Result := Align8(SizeOf(TState)) + Align8((QWord(cNC) shl TabLog(SegBlocks(width, height, mips, seg))) * 4)
+  SegWidths(width, height, mips, SEG_BLOCKS, seg, bw, pbw);
+  Result := Align8(SizeOf(TState)) + Align8((QWord(cNC) shl TabLog(SegBlocks(width, height, mips, SEG_BLOCKS, seg))) * 4)
     + Align8((QWord(bw) + 2) * SizeOf(TBlk)) + Align8(QWord(bw) * 16 * CUR_ROWS)
     + Align8(QWord(pbw) * 16 * PAR_ROWS) + Align8(QWord(pbw) * (PAR_ROWS div 4));
 end;
@@ -2806,13 +2839,13 @@ var
   a, b, c, d, i: LongInt;
 begin
   FillChar(ws^, PtamSegWorkspace(width, height, mips, seg), 0);
-  SegWidths(width, height, mips, seg, bw, pbw);
+  SegWidths(width, height, mips, SEG_BLOCKS, seg, bw, pbw);
   s := PState(ws);
   m := PByte(ws) + Align8(SizeOf(TState));
   s^.simd := kern >= PTAM_SSE2;
   s^.avx2 := kern >= PTAM_AVX2;
   s^.nu[cNN] := 77;
-  s^.tlog := TabLog(SegBlocks(width, height, mips, seg));
+  s^.tlog := TabLog(SegBlocks(width, height, mips, SEG_BLOCKS, seg));
   s^.tab := PLongWord(m);
   m := m + Align8((QWord(cNC) shl s^.tlog) * 4);
   s^.ring := PBlk(m);
@@ -2842,7 +2875,7 @@ end;
 procedure Run(s: PState; width, height: LongWord; mips: Integer; seg: LongInt; data: PByte);
 var g: TSeg; l, r0, r1: LongInt; at, prev: SizeUInt; pdata: PByte;
 begin
-  SegOf(width, height, mips, seg, g);
+  SegOf(width, height, mips, SEG_BLOCKS, seg, g);
   at := 0;
   prev := 0;
   for l := 0 to g.hi do begin
@@ -2896,6 +2929,8 @@ begin
   Run(s, width, height, mips, seg, dst);
   if s^.bad then Result := PTAM_DATA else Result := PTAM_OK;
 end;
+
+{$I ptambcx.inc}
 
 initialization
   InitRates;

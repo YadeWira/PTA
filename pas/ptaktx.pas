@@ -1,4 +1,4 @@
-{ KTX 1 and KTX 2 with BC7 blocks, 2D, array or cube map. The headers, the
+{ KTX 1 and KTX 2 with BC1 to BC5 or BC7 blocks (UNORM, sRGB and SNORM), 2D, array or cube map. The headers, the
   key/value data, the size fields, padding and any tail are wrapper bytes;
   only the block data is taken out, so nothing is rebuilt from parsed
   fields. A texture is one array layer or face with its mip chain. }
@@ -41,7 +41,7 @@ function IsKtx2(const d: TBytes): Boolean;
 begin Result := HasId(d, KTX2_ID); end;
 
 { the geometry and element count shared by both; '' or why not }
-function Shape(w, h, depth, layers, faces, mips: LongWord; out g: TPtaGeom; out elements: LongWord): string;
+function Shape(format: Byte; w, h, depth, layers, faces, mips: LongWord; out g: TPtaGeom; out elements: LongWord): string;
 begin
   g := Default(TPtaGeom);
   elements := 0;
@@ -53,7 +53,7 @@ begin
   if elements > MAX_TEXTURES then Exit('too many layers');
   if mips = 0 then mips := 1;
   if mips > PTA_MAX_MIPS then Exit('mip count past 1x1');
-  g.format := PTA_BC7;
+  g.format := format;
   g.width := w;
   g.height := h;
   g.mips := mips;
@@ -61,9 +61,36 @@ begin
   Result := '';
 end;
 
+{ a GL internal format / a VkFormat -> PTA_BCn, 0 if not taken }
+function GlFormat(v: LongWord): Byte;
+begin
+  case v of
+    $83F0, $83F1, $8C4C, $8C4D: Result := PTA_BC1;
+    $83F2, $8C4E: Result := PTA_BC2;
+    $83F3, $8C4F: Result := PTA_BC3;
+    $8DBB, $8DBC: Result := PTA_BC4;
+    $8DBD, $8DBE: Result := PTA_BC5;
+    $8E8C, $8E8D: Result := PTA_BC7;
+  else Result := 0;
+  end;
+end;
+
+function VkFormat(v: LongWord): Byte;
+begin
+  case v of
+    131..134: Result := PTA_BC1;
+    135, 136: Result := PTA_BC2;
+    137, 138: Result := PTA_BC3;
+    139, 140: Result := PTA_BC4;
+    141, 142: Result := PTA_BC5;
+    145, 146: Result := PTA_BC7;
+  else Result := 0;
+  end;
+end;
+
 function ParseKtx1(const d: TBytes; var lay: TPtaLayout; out why: string): Boolean;
 var g: TPtaGeom; elements, e, kv, fmt, layers, faces, size: LongWord; lv: Integer; pos, mark: SizeInt;
-    one, total: QWord;
+    one, total: QWord; format: Byte;
 
   function No(const s: string): Boolean;
   begin why := 'KTX: ' + s; Result := False; end;
@@ -73,15 +100,11 @@ begin
   if Length(d) < 64 then Exit(No('cut header'));
   if Le32(d, 12) <> $04030201 then Exit(No('big endian is not taken'));
   fmt := Le32(d, 28);
-  if (Le32(d, 16) <> 0) or ((fmt <> $8E8C) and (fmt <> $8E8D)) then begin
-    case fmt of
-      $83F0..$83F3, $8C4C..$8C4F: Exit(No('BC1 to BC3 are not taken in this version'));
-    end;
-    Exit(No('not BC7'));
-  end;
+  format := GlFormat(fmt);
+  if (Le32(d, 16) <> 0) or (format = 0) then Exit(No('not a block format PTA takes (BC1 to BC5, BC7)'));
   layers := Le32(d, 48);
   faces := Le32(d, 52);
-  why := Shape(Le32(d, 36), Le32(d, 40), Le32(d, 44), layers, faces, Le32(d, 56), g, elements);
+  why := Shape(format, Le32(d, 36), Le32(d, 40), Le32(d, 44), layers, faces, Le32(d, 56), g, elements);
   if why <> '' then Exit(No(why));
   kv := Le32(d, 60);
   if (kv > LongWord(Length(d) - 64)) then Exit(No('key/value data past the end'));
@@ -112,7 +135,7 @@ begin
 end;
 
 function ParseKtx2(const d: TBytes; var lay: TPtaLayout; out why: string): Boolean;
-var g: TPtaGeom; elements, e, vk: LongWord; lv, i, j, t: Integer; pos: SizeInt; one: QWord;
+var g: TPtaGeom; format: Byte; elements, e, vk: LongWord; lv, i, j, t: Integer; pos: SizeInt; one: QWord;
     ofs: array[0..PTA_MAX_MIPS - 1] of QWord;
     order: array[0..PTA_MAX_MIPS - 1] of Integer;
 
@@ -126,12 +149,10 @@ begin
   why := '';
   if Length(d) < 80 then Exit(No('cut header'));
   vk := Le32(d, 12);
-  if (vk <> 145) and (vk <> 146) then begin
-    if (vk >= 131) and (vk <= 138) then Exit(No('BC1 to BC3 are not taken in this version'));
-    Exit(No('not BC7'));
-  end;
+  format := VkFormat(vk);
+  if format = 0 then Exit(No('not a block format PTA takes (BC1 to BC5, BC7)'));
   if Le32(d, 44) <> 0 then Exit(No('supercompressed data is not taken'));
-  why := Shape(Le32(d, 20), Le32(d, 24), Le32(d, 28), Le32(d, 32), Le32(d, 36), Le32(d, 40), g, elements);
+  why := Shape(format, Le32(d, 20), Le32(d, 24), Le32(d, 28), Le32(d, 32), Le32(d, 36), Le32(d, 40), g, elements);
   if why <> '' then Exit(No(why));
   if Length(d) < 80 + 24 * g.mips then Exit(No('cut level index'));
   for lv := 0 to g.mips - 1 do begin

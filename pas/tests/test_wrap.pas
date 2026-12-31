@@ -65,7 +65,10 @@ begin
   Check(ok, what + ': fuzzed');
 end;
 
-var d: TBytes; g: TPtaGeom; geoms: TGeomArray; why: string;
+const CC: array[0..10] of string = ('DXT1', 'DXT2', 'DXT3', 'DXT4', 'DXT5', 'ATI1', 'BC4U', 'BC4S', 'ATI2', 'BC5U',
+    'BC5S');
+  CCF: array[0..10] of Byte = (1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5);
+var d: TBytes; g: TPtaGeom; geoms: TGeomArray; why: string; i: Integer; f: Byte;
 begin
   cells := 0; failures := 0;
 
@@ -73,8 +76,9 @@ begin
   Taken(d, 'DDS', PTA_SRC_DDS, 1);
   Fuzz(d, 'DDS');
   Refused(Copy(d, 0, Length(d) - 1), 'DDS cut by one byte');
-  Refused(Patch(d, 84, $31545844), 'DDS DXT1');
-  Refused(Patch(d, 128, 71), 'DDS DX10 BC1');
+  Taken(Patch(d, 84, $31545844), 'DDS old header, the rest as a tail', PTA_SRC_DDS, 1);
+  Refused(Patch(d, 128, 95), 'DDS DX10 BC6H');
+  Taken(Patch(d, 128, 77), 'DDS DX10 BC3', PTA_SRC_DDS, 1);
   Refused(Patch(d, 132, 4), 'DDS volume');
   Refused(Patch(d, 28, 8), 'DDS mips past 1x1');
   Refused(Patch(d, 140, $FFFFFFFF), 'DDS huge array');
@@ -87,7 +91,9 @@ begin
   Taken(d, 'KTX 1', PTA_SRC_KTX1, 1);
   Fuzz(d, 'KTX 1');
   Refused(Copy(d, 0, Length(d) - 1), 'KTX 1 cut by one byte');
-  Refused(Patch(d, 28, $83F0), 'KTX 1 BC1');
+  Refused(Patch(d, 28, $8E8F), 'KTX 1 BC6H');
+  Taken(Patch(d, 28, $83F3), 'KTX 1 BC3', PTA_SRC_KTX1, 1);
+  Taken(Patch(d, 28, $8DBE), 'KTX 1 BC5 signed', PTA_SRC_KTX1, 1);
   Refused(Patch(d, 44, 1), 'KTX 1 3D');
   Refused(Patch(d, 12, $01020304), 'KTX 1 big endian');
   Taken(SampleKtx1(16, 16, 5, 0, 6, 9), 'KTX 1 cube', PTA_SRC_KTX1, 6);
@@ -98,10 +104,27 @@ begin
   Taken(d, 'KTX 2 array', PTA_SRC_KTX2, 2);
   Fuzz(d, 'KTX 2');
   Refused(Copy(d, 0, Length(d) - 1), 'KTX 2 cut by one byte');
-  Refused(Patch(d, 12, 133), 'KTX 2 BC1');
+  Refused(Patch(d, 12, 143), 'KTX 2 BC6H');
+  Taken(Patch(d, 12, 138), 'KTX 2 BC3', PTA_SRC_KTX2, 2);
+  Taken(Patch(d, 12, 142), 'KTX 2 BC5 signed', PTA_SRC_KTX2, 2);
   Refused(Patch(d, 44, 2), 'KTX 2 supercompressed');
   Refused(Patch(d, 80, Length(d)), 'KTX 2 level outside');
   Taken(SampleKtx2(64, 64, 7, 0, 6, 11), 'KTX 2 cube', PTA_SRC_KTX2, 6);
+
+  { the old DDS header: every fourCC, both block sizes, cube maps }
+  d := SampleFourCC('DXT1', PTA_BC1, 64, 32, 7, False);
+  Taken(d, 'DDS DXT1', PTA_SRC_DDS, 1);
+  Fuzz(d, 'DDS DXT1');
+  Refused(Copy(d, 0, Length(d) - 1), 'DDS DXT1 cut by one byte');
+  Refused(Patch(d, 112, $200000), 'DDS DXT1 volume');
+  Refused(Patch(d, 112, $200), 'DDS cube without faces');
+  for i := 0 to High(CC) do
+    Taken(SampleFourCC(CC[i], CCF[i], 20, 12, 5, False), 'DDS ' + CC[i], PTA_SRC_DDS, 1);
+  Taken(SampleFourCC('DXT5', PTA_BC3, 16, 16, 5, True), 'DDS DXT5 cube', PTA_SRC_DDS, 6);
+  Check(ParseFormat('bc4', f) and (f = 4) and ParseFormat('BC7', f) and (f = 7) and not ParseFormat('bc6', f)
+        and not ParseFormat('bc', f) and not ParseFormat('bc10', f), '--format');
+  Check(ParseIndexCsv('h'#10'4,4,1,0,a'#10'8,8,1,8,b'#10, 40, geoms, why, PTA_BC1)
+        and (geoms[1].format = PTA_BC1), '--index BC1: ' + why);
 
   Refused(SampleBlocks(4096, 0), 'noise');
   Refused(nil, 'empty');

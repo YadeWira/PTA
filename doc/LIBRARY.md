@@ -4,7 +4,7 @@
 (`pta.so`, `pta.dll`, `pta.dylib`); `FPC="fpc -Twin64 -Px86_64"` builds the
 Windows DLL from Linux. FreePascal is all it needs.
 
-It takes raw block data (BC7), with format, width, height and mip count, and
+It takes raw block data (BC1 to BC5, BC7), with format, width, height and mip count, and
 writes the same `.pta` container as the command, with source "raw".
 `pta_compress` returns `PTA_E_NOT_TAKEN` for what PTA does not take or cannot
 make smaller: keep that data your own way. Every result is verified by

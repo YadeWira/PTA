@@ -18,6 +18,7 @@ type
   TRawInput = record
     kind: TRawKind;
     geom: TPtaGeom;       { riRaw }
+    format: Byte;         { --format: PTA_BCn of headerless data; 0 = BC7 }
     csv: string;          { riIndex: the file's text }
   end;
   TWrapKind = (wkUnknown,     { not a container PTA knows }
@@ -30,11 +31,14 @@ function WrapDetect(const d: TBytes; out lay: TPtaLayout; out why: string): TWra
   why. False: the caller's geometry does not fit the data, `err` says so. }
 function LayoutFor(const d: TBytes; const raw: TRawInput; out lay: TPtaLayout; out note, err: string): Boolean;
 
-{ "WxH" or "WxH,mips" (BC7) }
+{ "bc1" to "bc5" or "bc7" (--format) }
+function ParseFormat(const s: string; out f: Byte): Boolean;
+{ "WxH" or "WxH,mips" (BC7 until the caller sets the format) }
 function ParseRawSpec(const s: string; out g: TPtaGeom): Boolean;
 { A CSV of textures: a header line, then width,height,mips,offset,name rows,
   contiguous from 0 and covering dataSize. Names are not kept. }
-function ParseIndexCsv(const csv: string; dataSize: QWord; out geoms: TGeomArray; out why: string): Boolean;
+function ParseIndexCsv(const csv: string; dataSize: QWord; out geoms: TGeomArray; out why: string;
+  format: Byte = PTA_BC7): Boolean;
 { the layout of headerless data of those textures; False with why when the
   size is not what they give }
 function WrapRaw(dataSize: QWord; const geoms: array of TPtaGeom; out lay: TPtaLayout; out why: string): Boolean;
@@ -61,10 +65,12 @@ begin
 end;
 
 function LayoutFor(const d: TBytes; const raw: TRawInput; out lay: TPtaLayout; out note, err: string): Boolean;
-var geoms: TGeomArray; why: string;
+var geoms: TGeomArray; why: string; f: Byte;
 begin
   note := ''; err := '';
   LayoutInit(lay, PTA_SRC_RAW);
+  f := raw.format;
+  if f = 0 then f := PTA_BC7;
   case raw.kind of
     riNone: begin
       if WrapDetect(d, lay, why) <> wkTaken then note := why;
@@ -73,9 +79,10 @@ begin
     riRaw: begin
       SetLength(geoms, 1);
       geoms[0] := raw.geom;
+      geoms[0].format := f;
     end;
   else
-    if not ParseIndexCsv(raw.csv, Length(d), geoms, why) then begin
+    if not ParseIndexCsv(raw.csv, Length(d), geoms, why, f) then begin
       err := '--index: ' + why;
       Exit(False);
     end;
@@ -93,6 +100,15 @@ begin
     v := v * 10 + QWord(Ord(s[i]) - Ord('0'));
   end;
   Result := True;
+end;
+
+function ParseFormat(const s: string; out f: Byte): Boolean;
+var v: string;
+begin
+  v := LowerCase(s);
+  f := 0;
+  if (Length(v) = 3) and (Copy(v, 1, 2) = 'bc') and (v[3] in ['1'..'5', '7']) then f := Ord(v[3]) - Ord('0');
+  Result := f <> 0;
 end;
 
 function Geom(w, h, mips: QWord; out g: TPtaGeom): Boolean;
@@ -123,7 +139,8 @@ begin
   Result := Number(Copy(s, 1, x - 1), w) and Number(hs, h) and Geom(w, h, m, g);
 end;
 
-function ParseIndexCsv(const csv: string; dataSize: QWord; out geoms: TGeomArray; out why: string): Boolean;
+function ParseIndexCsv(const csv: string; dataSize: QWord; out geoms: TGeomArray; out why: string;
+  format: Byte): Boolean;
 var lines: TStringList; i, k, c, n: Integer; line: string; v: array[0..3] of QWord; at: QWord; g: TPtaGeom;
 begin
   Result := False;
@@ -146,6 +163,7 @@ begin
         Delete(line, 1, c);
       end;
       if not Geom(v[0], v[1], v[2], g) then begin why := 'line ' + IntToStr(i + 1) + ': bad geometry'; Exit; end;
+      g.format := format;
       if v[3] <> at then begin why := 'line ' + IntToStr(i + 1) + ': textures are not contiguous from 0'; Exit; end;
       at := at + PtaGeomBytes(g);
       if at > dataSize then begin why := 'the index describes more data than the file has'; Exit; end;

@@ -58,7 +58,7 @@ begin
   g := Default(TPtaGeom);
   if (t.width < 1) or (t.width > PTA_MAX_DIM) or (t.height < 1) or (t.height > PTA_MAX_DIM) or
      (t.mips < 1) or (t.mips > PTA_MAX_MIPS) then Exit(PTA_E_ARG);
-  if not (t.format in [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC7]) then Exit(PTA_E_NOT_TAKEN);
+  if not ((t.format <= 255) and (Byte(t.format) in PTA_FORMATS)) then Exit(PTA_E_NOT_TAKEN);
   g.format := t.format;
   g.width := t.width;
   g.height := t.height;
@@ -83,7 +83,7 @@ end;
 function DoCompress(tex: PCTexture; count: SizeUInt; data: PByte; dataSize: SizeUInt;
                     output: PPointer; outSize: PSizeUInt; level, threads: LongInt): LongInt;
 var geoms: array of TPtaGeom; g: TPtaGeom; lay: TPtaLayout; orig, pta: TBytes; why: string;
-    i: SizeUInt; total: QWord; notTaken: Boolean;
+    i: SizeUInt; total: QWord;
 begin
   if (tex = nil) or (count = 0) or (data = nil) or (level <> 0) then Exit(PTA_E_ARG);
   try
@@ -91,17 +91,15 @@ begin
     geoms := nil;
     SetLength(geoms, count);
     total := 0;
-    notTaken := False;
     for i := 0 to count - 1 do begin
       Result := Geometry(tex[i], g);
       if Result <> PTA_OK then Exit;
-      if g.format <> PTA_BC7 then notTaken := True;
       g.level := level;
       geoms[i] := g;
       total := total + PtaGeomBytes(g);
     end;
     if total <> dataSize then Exit(PTA_E_ARG);
-    if notTaken or (total > MAX_INPUT) then Exit(PTA_E_NOT_TAKEN);
+    if total > MAX_INPUT then Exit(PTA_E_NOT_TAKEN);
     orig := nil;
     SetLength(orig, dataSize);
     Move(data^, orig[0], dataSize);
@@ -142,7 +140,7 @@ begin
     SetLength(geoms, count);
     data := 0;
     for i := 0 to count - 1 do begin
-      if (Geometry(tex[i], g) <> PTA_OK) or (g.format <> PTA_BC7) then Exit;
+      if Geometry(tex[i], g) <> PTA_OK then Exit;
       g.level := level;
       geoms[i] := g;
       data := data + PtaGeomBytes(g);

@@ -1,13 +1,12 @@
 /* libpta: PTA as a library, for archivers and other programs.
 
    PTA recompresses GPU block-compressed textures losslessly: the blocks
-   come back byte for byte. This phase takes BC7 only; BC1 to BC3 have
-   their numbers reserved and are answered with PTA_E_NOT_TAKEN. The C
+   come back byte for byte. It takes BC1, BC2, BC3, BC4, BC5 and BC7. The C
    interface is shaped as the rest of the family's (libpoa, libpza).
 
    Input of the compress functions is raw block data, without any file
    header: for each mip level, largest first, ceil(w/4) * ceil(h/4) blocks
-   of 16 bytes in row order, with w = max(1, width >> level) and
+   of 8 bytes (BC1, BC4) or 16 (the others) in row order, with w = max(1, width >> level) and
    h = max(1, height >> level). pta_compress_many() takes several textures
    one after another in the same buffer. An array layer or a cube face is a
    texture of its own.
@@ -21,8 +20,9 @@
    Threads: every function may be called from several threads at once.
    `threads` (values below 1 count as 1, above 64 as 64) is the most the
    call uses, the caller's included; the work is shared by texture and, in
-   large textures, by segment (independent stripes of about 65536 blocks of
-   level 0: a 2048x2048 texture has four). The bytes written do not depend
+   large textures, by segment (independent stripes of level 0: about 65536
+   blocks in BC7, so a 2048x2048 texture has four; about 262144 in BC1 to
+   BC5, where that one is not cut). The bytes written do not depend
    on it. A
    thread the system refuses leaves its work to the others.
 
@@ -74,14 +74,16 @@ enum {
 
 /* Block formats. sRGB and UNORM variants are the same here. */
 enum {
-  PTA_BC1 = 1,          /* reserved: not taken yet */
-  PTA_BC2 = 2,          /* reserved: not taken yet */
-  PTA_BC3 = 3,          /* reserved: not taken yet */
+  PTA_BC1 = 1,          /* DXT1; 8-byte blocks */
+  PTA_BC2 = 2,          /* DXT3 */
+  PTA_BC3 = 3,          /* DXT5 */
+  PTA_BC4 = 4,          /* RGTC1, ATI1; 8-byte blocks; UNORM and SNORM */
+  PTA_BC5 = 5,          /* RGTC2, ATI2; UNORM and SNORM */
   PTA_BC7 = 7
 };
 
 typedef struct {
-  uint32_t format;      /* PTA_BC7 */
+  uint32_t format;      /* PTA_BCn */
   uint32_t width;       /* in pixels, 1 to 65536 */
   uint32_t height;
   uint32_t mips;        /* levels, at least 1 */

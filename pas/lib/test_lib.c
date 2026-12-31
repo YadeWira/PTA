@@ -227,8 +227,24 @@ int main(int argc, char **argv) {
   bad = t; bad.width = 65537; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "width 65537");
   bad = t; bad.mips = 8; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_ARG, "mips past 1x1");
   bad = t; bad.format = 99; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "unknown format");
-  bad = t; bad.format = PTA_BC1;
-  check(pta_compress(&bad, d, pta_data_size(&bad), &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "BC1");
+  bad = t; bad.format = 6;
+  check(!pta_data_size(&bad) && pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "BC6H");
+  for (int f = PTA_BC1; f <= PTA_BC5; f++) {
+    pta_texture b = {(uint32_t)f, 64, 64, 7};
+    size_t bn = pta_data_size(&b), back_n = 0;
+    void *bz = NULL, *back = NULL;
+    size_t bzn = 0;
+    unsigned char *bd = malloc(bn);
+    for (size_t i = 0; i < bn; i++) bd[i] = (unsigned char)((i % 8) * 17 + i / 512);
+    check(bn == (size_t)(f == PTA_BC1 || f == PTA_BC4 ? 2744 : 5488), "BCn data_size");
+    check(pta_compress(&b, bd, bn, &bz, &bzn, 0, 2) == PTA_OK && bzn < bn, "BCn compress");
+    check(pta_decompress(bz, bzn, &back, &back_n, 0, 2) == PTA_OK && back_n == bn && !memcmp(back, bd, bn),
+          "BCn round trip");
+    check(pta_memory(&b, 1, 0, 1, 1) > bn, "BCn memory");
+    pta_free(bz);
+    pta_free(back);
+    free(bd);
+  }
   check(pta_decompress(d, n, &z, &zn, 0, 1) == PTA_E_DATA && !z, "not a .pta");
   check(pta_decompress(NULL, 0, &z, &zn, 0, 1) == PTA_E_DATA, "empty");
 

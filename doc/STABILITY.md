@@ -1,7 +1,8 @@
 # What does not change
 
 PTA has not published a release. Until 0.9.0 nothing is frozen: the `.pta`
-container (`doc/FORMAT.md`), the codec `pta1` and the C interface may change.
+container (`doc/FORMAT.md`), the codecs `pta1` and `bcx1` and the C interface
+may change.
 
 From the first published release on, what a release wrote is read by every
 later one. What a later release wrote may not open in an earlier one, which

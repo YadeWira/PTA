@@ -273,6 +273,8 @@ begin
     PTA_BC1: Result := 'BC1';
     PTA_BC2: Result := 'BC2';
     PTA_BC3: Result := 'BC3';
+    PTA_BC4: Result := 'BC4';
+    PTA_BC5: Result := 'BC5';
     PTA_BC7: Result := 'BC7';
   else Result := '?';
   end;

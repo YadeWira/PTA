@@ -225,6 +225,11 @@ system has no memory for from slots that always exist, so that
 `EOutOfMemory` can be raised, and a larger one raises it; an export asks
 `RoomForCall` first, and every thread of ours `HoldRoom`. `ptaheap` (Windows
 library) reports a failed request as nil, which `ptareserve` takes.
+On Unix, with less than 256 MB to be had, a call into the library waits
+until no other one is running (`RoomForCall`, `CallDone`): a running call's
+allocation could otherwise take the room the next one's threadvars need, and
+FreePascal 3.2.2 then recurses until the stack overflows. The host's own
+threads can still take it.
 On Windows `RoomForCall` also commits 128 KB of the caller's stack with
 `VirtualAlloc`, which fails where growing the stack would end the process
 (x86 and x86-64; not done on other processors). Not closed there: a thread's

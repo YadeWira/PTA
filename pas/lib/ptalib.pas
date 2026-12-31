@@ -122,6 +122,7 @@ begin
   if (output = nil) or (outSize = nil) then Exit(PTA_E_ARG);
   if not RoomForCall then Exit(PTA_E_MEMORY);
   Result := DoCompress(tex, count, data, dataSize, output, outSize, level, threads);
+  CallDone;
 end;
 
 function pta_compress(tex: PCTexture; data: PByte; dataSize: SizeUInt;
@@ -171,6 +172,7 @@ function pta_memory(tex: PCTexture; count: SizeUInt; level, compress, threads: L
 begin
   if not RoomForCall then Exit(0);
   Result := DoMemory(tex, count, level, compress, threads);
+  CallDone;
 end;
 
 function InBytes(input: PByte; size: SizeUInt): TBytes;
@@ -214,6 +216,7 @@ begin
   if ((input = nil) and (size > 0)) or ((tex = nil) <> (count = nil)) then Exit(PTA_E_ARG);
   if not RoomForCall then Exit(PTA_E_MEMORY);
   Result := DoList(input, size, originalSize, tex, count);
+  CallDone;
 end;
 
 function DoDecompress(input: PByte; size: SizeUInt; output: PPointer; outSize: PSizeUInt;
@@ -241,6 +244,7 @@ begin
   if (output = nil) or (outSize = nil) or ((input = nil) and (size > 0)) then Exit(PTA_E_ARG);
   if not RoomForCall then Exit(PTA_E_MEMORY);
   Result := DoDecompress(input, size, output, outSize, maxSize, threads);
+  CallDone;
 end;
 
 procedure pta_free(p: Pointer); cdecl;

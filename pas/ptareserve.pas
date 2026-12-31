@@ -30,6 +30,13 @@
   it starts, not when it is created, and it is created suspended: their room
   is held from before one to the other (HoldRoom, ThreadStarting).
 
+  On Unix the gap is also there between calls into the library: one that is
+  past RoomForCall takes memory while the next one is getting its
+  threadvars. FreePascal 3.2.2's cthreads then recurses until the stack is
+  gone (the failed mmap stores its error in a threadvar, which asks for the
+  block again) and the host dies. So when there is not plenty of memory, a
+  call gets in only once no other one is running (CallDone).
+
   Nothing here acts until InstallReserve. }
 unit ptareserve;
 
@@ -47,6 +54,8 @@ procedure InstallReserve(nilHeap: Boolean = False);
   variables: those use them before its first line): False when there is no
   memory even for them, and the call has to end with its error for that }
 function RoomForCall: Boolean;
+{ at the end of a call that RoomForCall let in }
+procedure CallDone;
 { before creating a thread: False when there is no room for one, and none
   has to be created. room: on Windows, where the thread takes its memory
   when it starts, what it will need then, held }
@@ -83,9 +92,13 @@ const
   FRAMES_BYTES = 16 * SizeOf(CodePointer);   { its call stack: except.inc }
   { held for a host thread's threadvars (a few KiB) until they are taken }
   VARS_ROOM = 64 * 1024;
-  { a call: its thread's threadvars and first heap blocks }
-  CALL_ROOM = {$ifdef unix}256{$else}512{$endif} * 1024;
+  { a call: its thread's threadvars and first heap blocks. Also more than a
+    small host thread takes (a 256 KB stack and its guard): one created while
+    VARS_ROOM is given back cannot then leave the threadvars without room }
+  CALL_ROOM = 512 * 1024;
 {$ifdef unix}
+  { with this much free, calls do not wait for one another }
+  PLENTY = 256 * 1024 * 1024;
   { a thread: its stack (1 MB), its threadvars and first heap blocks }
   THREAD_ROOM = 2 * 1024 * 1024;
   { the first one, libgcc_s too }
@@ -120,6 +133,8 @@ var
   installed: LongInt = 0;
 {$ifdef unix}
   ended: LongInt = 0;          { a thread of ours has ended }
+  calls: LongInt = 0;          { calls that are running }
+  callsOf: LongInt = 0;        { the process they run in: not a fork's child }
 {$else}
   oldBegin: TBeginThreadHandler;
   commits: Boolean = False;    { our threads' stacks, at creation }
@@ -315,6 +330,8 @@ end;
 function cmmap(a: Pointer; n: SizeUInt; prot, flags, fd: LongInt; off, off2, off3: PtrInt): Pointer; cdecl; external 'c' name 'mmap';
 function cmunmap(a: Pointer; n: SizeUInt): LongInt; cdecl; external 'c' name 'munmap';
 function cyield: LongInt; cdecl; external 'c' name 'sched_yield';
+function cgetpid: LongInt; cdecl; external 'c' name 'getpid';
+function cusleep(us: LongWord): LongInt; cdecl; external 'c' name 'usleep';
 
 { writable, so that every limit on memory counts it; never touched }
 function Fits(size: SizeUInt): Boolean;
@@ -437,11 +454,28 @@ begin
 end;
 
 { one thread at a time, up to where this one has its threadvars (the first
-  use of one makes them all): two do not count on the same room }
-function RoomForThis: Boolean;
-var held: Pointer;
+  use of one makes them all): two do not count on the same room. call: it
+  runs on after this, until CallDone; else (a free) it does not wait for the
+  calls that are running, it just says False }
+function RoomForThis(call: Boolean): Boolean;
+var held: Pointer;{$ifdef unix} spins: LongInt;{$endif}
 begin
+{$ifdef unix}
+  { nothing here may touch a threadvar: the C library's calls only }
+  spins := 0;
+  while InterlockedCompareExchange(entering, 1, 0) <> 0 do
+    if spins < 100 then begin Inc(spins); cyield; end else cusleep(1000);
+  if callsOf <> cgetpid then begin calls := 0; callsOf := cgetpid; end;
+  if (InterlockedCompareExchange(calls, 0, 0) <> 0) and not Fits(PLENTY) then begin
+    if not call then begin
+      InterlockedExchange(entering, 0);
+      Exit(False);
+    end;
+    while InterlockedCompareExchange(calls, 0, 0) <> 0 do cusleep(1000);
+  end;
+{$else}
   while InterlockedCompareExchange(entering, 1, 0) <> 0 do cyield;
+{$endif}
   held := Take(VARS_ROOM);
   Result := (held <> nil) and Fits(CALL_ROOM);
 {$ifndef unix}
@@ -449,13 +483,23 @@ begin
 {$endif}
   if held <> nil then Give(held);
   if Result then raising := 0;
+{$ifdef unix}
+  if Result and call then InterlockedIncrement(calls);
+{$endif}
   InterlockedExchange(entering, 0);
   if Result and (later <> nil) then FreeLater;
 end;
 
 function RoomForCall: Boolean;
 begin
-  Result := RoomForThis;
+  Result := RoomForThis(True);
+end;
+
+procedure CallDone;
+begin
+{$ifdef unix}
+  InterlockedDecrement(calls);
+{$endif}
 end;
 
 procedure FreeOrLater(p: Pointer);
@@ -466,7 +510,7 @@ begin
   { ptaheap frees without threadvars }
   if nils then begin FreeMem(p); Exit; end;
 {$endif}
-  if RoomForThis then begin FreeMem(p); Exit; end;
+  if RoomForThis(False) then begin FreeMem(p); Exit; end;
   repeat
     q := later;
     PPointer(p)^ := q;

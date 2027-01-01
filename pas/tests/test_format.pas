@@ -143,6 +143,23 @@ begin
     Check(Survives(hand, d), 'segmented BC6H: damage ' + IntToStr(i));
   end;
 
+  { and etx1: two stripes and a tail on 4 threads }
+  geoms[0].width := 4096; geoms[0].height := 1032; geoms[0].mips := 13; geoms[0].format := PTA_ETC2_RGB;
+  Check((PtaModelSegments(geoms[0]) = 3) and (PtaModelStripes(geoms[0]) = 2), 'segments of an ETC2 4096x1032');
+  d := nil;
+  SetLength(d, PtaGeomBytes(geoms[0]));
+  i := 0;
+  while i < Length(d) do begin
+    d[i] := Byte(i div 8192);
+    Inc(i, 8);
+  end;
+  LayoutInit(lay, PTA_SRC_RAW);
+  AddTexture(lay, geoms[0]);
+  pta := PtaPack(d, lay, 'bin', 1, False);
+  Check(Same(PtaPack(d, lay, 'bin', 4, False), pta), 'segmented ETC2: same bytes on 4 threads');
+  back := PtaUnpack(pta, High(QWord), 3, c, ok);
+  Check(ok and Same(back, d), 'segmented ETC2: round trip');
+
   { an exception inside the decoder is a bug, not damaged data }
   PtaTestDecodeBug := True;
   i := 0;

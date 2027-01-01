@@ -1,12 +1,13 @@
 /* libpta: PTA as a library, for archivers and other programs.
 
    PTA recompresses GPU block-compressed textures losslessly: the blocks
-   come back byte for byte. It takes BC1 to BC7, BC6H unsigned and signed. The C
+   come back byte for byte. It takes BC1 to BC7 (BC6H unsigned and signed),
+   ETC1, ETC2 and EAC. The C
    interface is shaped as the rest of the family's (libpoa, libpza).
 
    Input of the compress functions is raw block data, without any file
    header: for each mip level, largest first, ceil(w/4) * ceil(h/4) blocks
-   of 8 bytes (BC1, BC4) or 16 (the others) in row order, with w = max(1, width >> level) and
+   of 8 bytes (BC1, BC4, ETC1, ETC2 RGB and RGBA1, EAC R11) or 16 (the others) in row order, with w = max(1, width >> level) and
    h = max(1, height >> level). pta_compress_many() takes several textures
    one after another in the same buffer. An array layer or a cube face is a
    texture of its own.
@@ -22,13 +23,13 @@
    call uses, the caller's included; the work is shared by texture and, in
    large textures, by segment (independent stripes of level 0: about 65536
    blocks in BC6H and BC7, so a 2048x2048 texture has four; about 262144
-   in BC1 to BC5, where that one is not cut). The bytes written do not depend
+   in BC1 to BC5, ETC and EAC, where that one is not cut). The bytes written do not depend
    on it. A
    thread the system refuses leaves its work to the others.
 
    Memory: besides the input and the output, each busy thread holds one
-   model, about 50 MB for a large BC1 to BC5 or BC7 texture (about 23 MB for
-   BC6H), less for a small one; the calls
+   model, about 50 MB for a large BC1 to BC5, BC7, ETC or EAC texture (about
+   23 MB for BC6H), less for a small one; the calls
    also hold up to three copies of the data. pta_memory() says what a call
    may take. With little memory a call uses fewer threads.
 
@@ -76,7 +77,8 @@ enum {
 /* Block formats. sRGB and UNORM variants are the same here, and so are the
    UNORM and SNORM ones of BC4 and BC5. BC6H's signed and unsigned blocks
    mean different values, so the model is told which: two numbers. The wrong
-   one still gives back the same bytes, usually from a larger .pta. */
+   one still gives back the same bytes, usually from a larger .pta. The same
+   goes for EAC's signed and unsigned ones. ETC and EAC start at 16. */
 enum {
   PTA_BC1 = 1,          /* DXT1; 8-byte blocks */
   PTA_BC2 = 2,          /* DXT3 */
@@ -85,11 +87,19 @@ enum {
   PTA_BC5 = 5,          /* RGTC2, ATI2; UNORM and SNORM */
   PTA_BC6H = 6,         /* unsigned half floats (BC6H_UF16) */
   PTA_BC7 = 7,
-  PTA_BC6HS = 8         /* signed half floats (BC6H_SF16) */
+  PTA_BC6HS = 8,        /* signed half floats (BC6H_SF16) */
+  PTA_ETC1 = 16,        /* ETC1 RGB8; 8-byte blocks */
+  PTA_ETC2_RGB = 17,    /* ETC2 RGB8; 8-byte blocks */
+  PTA_ETC2_RGBA1 = 18,  /* ETC2 RGB8 with punch-through alpha; 8-byte blocks */
+  PTA_ETC2_RGBA = 19,   /* ETC2 RGBA8 (EAC alpha, then colour) */
+  PTA_EAC_R11 = 20,     /* 8-byte blocks */
+  PTA_EAC_R11S = 21,    /* signed; 8-byte blocks */
+  PTA_EAC_RG11 = 22,
+  PTA_EAC_RG11S = 23
 };
 
 typedef struct {
-  uint32_t format;      /* PTA_BCn */
+  uint32_t format;      /* one of the block formats above */
   uint32_t width;       /* in pixels, 1 to 65536 */
   uint32_t height;
   uint32_t mips;        /* levels, at least 1 */

@@ -1,12 +1,12 @@
-# PTA design: BC1 to BC7
+# PTA design
 
 PTA recompresses GPU block-compressed textures losslessly, byte for byte.
 Family rules (pack-algorithm: CLI.md, STABILITY.md, README template) apply.
 
 ## Scope and fixed decisions
 
-- Takes BC1 to BC5 (`bcx1`), BC6H unsigned and signed (`bch1`) and BC7
-  (`pta1`).
+- Takes BC1 to BC5 (`bcx1`), BC6H unsigned and signed (`bch1`), BC7
+  (`pta1`), and ETC1, ETC2 and EAC (`etx1`).
 - One interleaved arithmetic-coded stream per texture. There is no fast
   profile and no "split fields + zstd/LZ" mode (patent risk), now or as a
   hidden fallback.
@@ -15,7 +15,7 @@ Family rules (pack-algorithm: CLI.md, STABILITY.md, README template) apply.
 - FreePascal, with x86-64 assembly for the model's kernels (C only in the
   library's test), no external libraries, no GPL or LGPL code. MIT; code taken from
   sibling projects is credited in NOTICE.
-- Codec names `pta1`, `bcx1` and `bch1` (no trailing z, o or 8; a new version gets a
+- Codec names `pta1`, `bcx1`, `bch1` and `etx1` (no trailing z, o or 8; a new version gets a
   new name).
   7-Zip method IDs reserved for PTA: `03 7F Ax`. No plugins yet.
 
@@ -27,6 +27,8 @@ Family rules (pack-algorithm: CLI.md, STABILITY.md, README template) apply.
 | `pas/ptamodel.pas`, `pas/ptamtab.inc` | BC7 parse/pack (from `bcn`), the model and the coder; constant tables |
 | `pas/ptambcx.inc` | BC1 to BC5 parse/pack and model, included in `ptamodel` |
 | `pas/ptambch.inc` | BC6H parse/pack, model and coder, included in `ptamodel` |
+| `pas/ptametc.inc` | ETC and EAC parse/pack and model, included in `ptamodel` |
+| `pas/ptapkm.pas` | PKM files |
 | `pas/tests/test_model.pas`, `pas/tests/vectors/`, `tools/`, `doc/CODEC.md` | the model's test, vectors, generators and description |
 | `pas/pta.pas`, `pas/pta.inc` | program; shared compiler options (`{$R+}{$Q+}` as the family) |
 | `pas/ptacli.pas` | commands, options, exit codes, output names |
@@ -52,10 +54,13 @@ interface
 const
   PTA_BC1 = 1; PTA_BC2 = 2; PTA_BC3 = 3; PTA_BC4 = 4; PTA_BC5 = 5; PTA_BC6H = 6; PTA_BC7 = 7;   { as pta.h }
   PTA_BC6HS = 8;               { BC6H signed }
+  PTA_ETC1 = 16; PTA_ETC2_RGB = 17; PTA_ETC2_RGBA1 = 18; PTA_ETC2_RGBA = 19;
+  PTA_EAC_R11 = 20; PTA_EAC_R11S = 21; PTA_EAC_RG11 = 22; PTA_EAC_RG11S = 23;
   PTA_CODEC_STORED = 0;        { the blocks as they are; C handles it }
   PTA_CODEC_PTA1   = 1;        { "pta1", BC7 }
   PTA_CODEC_BCX1   = 2;        { "bcx1", BC1 to BC5 }
   PTA_CODEC_BCH1   = 3;        { "bch1", BC6H }
+  PTA_CODEC_ETX1   = 4;        { "etx1", ETC1, ETC2 and EAC }
   PTA_MAX_DIM  = 65536;
   PTA_MAX_MIPS = 17;
 
@@ -74,7 +79,7 @@ type
     msInternal);     { encode: an inconsistency in the coder (a bug) }
 
 { dimensions in 1..PTA_MAX_DIM, mips from 1 to the 1x1 level, format
-  BC1 to BC7 or signed BC6H }
+  one of the above }
 function PtaGeomValid(const g: TPtaGeom): Boolean;
 { bytes of one level, and of all of them; g must be valid }
 function PtaLevelBytes(const g: TPtaGeom; level: Integer): QWord;
@@ -162,13 +167,14 @@ extraction is concatenation in segment order.
 | input | taken when | layout |
 |---|---|---|
 | DDS | `DDS `, header 124; fourCC `DXT1`..`DXT5`, `ATI1`, `ATI2`, `BC4U`, `BC4S`, `BC5U`, `BC5S`, or a DX10 header with DXGI 70..84 or 94..99; 2D, array or cube; not a volume | header; each element's chain (kind 2); any tail |
-| KTX 1 | little endian, `glType` = 0, internal format `0x83F0..0x83F3`, `0x8C4C..0x8C4F`, `0x8DBB..0x8DBE`, `0x8E8C..0x8E8F`; no 3D | header and key/values; per level its `imageSize` as wrapper, then each layer/face (kind 1) |
-| KTX 2 | `vkFormat` 131..146, no supercompression, no 3D | levels placed by the level index, in file order (usually smallest first), split per layer/face (kind 1); the rest is wrapper |
+| KTX 1 | little endian, `glType` = 0, internal format `0x83F0..0x83F3`, `0x8C4C..0x8C4F`, `0x8DBB..0x8DBE`, `0x8E8C..0x8E8F`, `0x8D64`, `0x9270..0x9279`; no 3D | header and key/values; per level its `imageSize` as wrapper, then each layer/face (kind 1) |
+| KTX 2 | `vkFormat` 131..156, no supercompression, no 3D | levels placed by the level index, in file order (usually smallest first), split per layer/face (kind 1); the rest is wrapper |
+| PKM | `PKM ` 1.0 (ETC1) or 2.0 (types 0, 1, 3 to 8); one level; the block size must be the picture's rounded up to 4 | the 16-byte header; the blocks (kind 2); any tail |
 | raw blocks | only with `--raw` or `--index` (`--format`, BC7 by default) | no segments |
 
 A mip count of 0 in a header means 1 level. Truncated data, offsets outside
 the file or overlapping, sizes that overflow, a mip count past 1x1: not
-taken, with the reason; the file is stored. Other formats (ASTC, ETC, ...)
+taken, with the reason; the file is stored. Other formats (ASTC, PVRTC, ...)
 are stored and `a` says so.
 
 ## Method
@@ -207,7 +213,8 @@ Options: `-o`, `--output-dir`, `-f`, `-th N` (default: processors, up to 8),
 PTA's own, for headerless block data (`a`, `info`):
 
 - `--raw=WxH[,mips]`: each input is one texture of that geometry.
-- `--format=bc1..bc5|bc7`: the block format of `--raw` and `--index` (bc7).
+- `--format=NAME`: the block format of `--raw` and `--index` (bc7;
+  [CLI.md](CLI.md) lists the names).
 - `--index=FILE.csv`: one input; header line, then
   `width,height,mips,offset,name` rows, contiguous from 0 and covering
   the file. Names are not stored.

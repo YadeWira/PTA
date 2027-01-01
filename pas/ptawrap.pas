@@ -31,7 +31,9 @@ function WrapDetect(const d: TBytes; out lay: TPtaLayout; out why: string): TWra
   why. False: the caller's geometry does not fit the data, `err` says so. }
 function LayoutFor(const d: TBytes; const raw: TRawInput; out lay: TPtaLayout; out note, err: string): Boolean;
 
-{ "bc1" to "bc7", "bc6h" and "bc6hs" (signed) (--format) }
+{ "bc1" to "bc7", "bc6h" and "bc6hs" (signed), "etc1", "etc2rgb",
+  "etc2rgba1", "etc2rgba", "eacr11", "eacr11s", "eacrg11", "eacrg11s"
+  (--format) }
 function ParseFormat(const s: string; out f: Byte): Boolean;
 { "WxH" or "WxH,mips" (BC7 until the caller sets the format) }
 function ParseRawSpec(const s: string; out g: TPtaGeom): Boolean;
@@ -45,7 +47,7 @@ function WrapRaw(dataSize: QWord; const geoms: array of TPtaGeom; out lay: TPtaL
 
 implementation
 
-uses ptalimits, ptadds, ptaktx;
+uses ptalimits, ptadds, ptaktx, ptapkm;
 
 function WrapDetect(const d: TBytes; out lay: TPtaLayout; out why: string): TWrapKind;
 var ok: Boolean;
@@ -55,8 +57,9 @@ begin
   if IsDds(d) then ok := ParseDds(d, lay, why)
   else if IsKtx1(d) then ok := ParseKtx1(d, lay, why)
   else if IsKtx2(d) then ok := ParseKtx2(d, lay, why)
+  else if IsPkm(d) then ok := ParsePkm(d, lay, why)
   else begin
-    why := 'not a DDS or KTX file (headerless block data needs --raw or --index)';
+    why := 'not a DDS, KTX or PKM file (headerless block data needs --raw or --index)';
     Exit(wkUnknown);
   end;
   if ok then Exit(wkTaken);
@@ -103,13 +106,17 @@ begin
 end;
 
 function ParseFormat(const s: string; out f: Byte): Boolean;
-var v: string;
+const ETC: array[PTA_ETC1..PTA_EAC_RG11S] of string =
+  ('etc1', 'etc2rgb', 'etc2rgba1', 'etc2rgba', 'eacr11', 'eacr11s', 'eacrg11', 'eacrg11s');
+var v: string; i: Byte;
 begin
   v := LowerCase(s);
   f := 0;
   if (Length(v) = 3) and (Copy(v, 1, 2) = 'bc') and (v[3] in ['1'..'5', '7']) then f := Ord(v[3]) - Ord('0')
   else if v = 'bc6h' then f := PTA_BC6H
   else if v = 'bc6hs' then f := PTA_BC6HS;
+  for i := Low(ETC) to High(ETC) do
+    if v = ETC[i] then f := i;
   Result := f <> 0;
 end;
 

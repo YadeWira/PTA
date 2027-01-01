@@ -74,9 +74,21 @@ begin
   Result := lay.textures[0].format;
 end;
 
+{ the width that gives 32 bytes of blocks over 8 rows of pixels }
+function Side(format: Byte): LongWord;
+begin
+  if format in [PTA_ETC2_RGBA, PTA_EAC_RG11, PTA_EAC_RG11S] then Result := 4 else Result := 8;
+end;
+
 const CC: array[0..10] of string = ('DXT1', 'DXT2', 'DXT3', 'DXT4', 'DXT5', 'ATI1', 'BC4U', 'BC4S', 'ATI2', 'BC5U',
     'BC5S');
   CCF: array[0..10] of Byte = (1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5);
+  PKM: array[0..8] of Byte = (16, 17, 0, 19, 18, 20, 22, 21, 23);
+  GL: array[0..10] of LongWord = ($8D64, $9274, $9275, $9276, $9277, $9278, $9279, $9270, $9271, $9272, $9273);
+  GLF: array[0..10] of Byte = (16, 17, 17, 18, 18, 19, 19, 20, 21, 22, 23);
+  VKF: array[147..156] of Byte = (17, 17, 18, 18, 19, 19, 20, 21, 22, 23);
+  ETCN: array[16..23] of string = ('etc1', 'ETC2RGB', 'etc2rgba1', 'etc2rgba', 'eacr11', 'eacr11s', 'eacrg11',
+    'eacrg11s');
 var d: TBytes; g: TPtaGeom; geoms: TGeomArray; why: string; i: Integer; f: Byte;
 begin
   cells := 0; failures := 0;
@@ -147,6 +159,36 @@ begin
 
   Refused(SampleBlocks(4096, 0), 'noise');
   Refused(nil, 'empty');
+
+  { PKM and the ETC and EAC numbers of KTX 1 and 2 }
+  d := SamplePkm(3, PTA_ETC2_RGBA, 30, 18, 0);
+  Taken(d, 'PKM', PTA_SRC_PKM, 1);
+  Fuzz(d, 'PKM');
+  Check(Fmt(d) = PTA_ETC2_RGBA, 'PKM type 3 is ETC2 RGBA');
+  Refused(Copy(d, 0, Length(d) - 1), 'PKM cut by one byte');
+  Taken(SamplePkm(0, PTA_ETC1, 16, 16, 9), 'PKM ETC1 with a tail', PTA_SRC_PKM, 1);
+  for i := 0 to 8 do
+    if i <> 2 then
+      Check(Fmt(SamplePkm(i, PKM[i], 12, 8, 0)) = PKM[i], 'PKM type ' + IntToStr(i));
+  Refused(SamplePkm(2, PTA_ETC2_RGBA, 8, 8, 0), 'PKM type 2');
+  d := SamplePkm(1, PTA_ETC2_RGB, 8, 8, 0);
+  d[4] := Ord('1');
+  Refused(d, 'PKM 1.0 with an ETC2 type');
+  d[4] := Ord('3');
+  Refused(d, 'PKM 3.0');
+  d := SamplePkm(1, PTA_ETC2_RGB, 8, 8, 0);
+  d[9] := 12;
+  Refused(d, 'PKM with another block size');
+
+  { one level of 32 bytes: 4x8 in 16-byte blocks, 8x8 in 8-byte ones }
+  d := SampleKtx1(4, 8, 1, 0, 1, 3);
+  for i := 0 to High(GL) do
+    Check(Fmt(Patch(Patch(d, 28, GL[i]), 36, Side(GLF[i]))) = GLF[i], 'KTX 1 format ' + IntToHex(GL[i], 4));
+  d := SampleKtx2(4, 8, 1, 0, 1, 11);
+  for i := 147 to 156 do
+    Check(Fmt(Patch(Patch(d, 12, i), 20, Side(VKF[i]))) = VKF[i], 'KTX 2 format ' + IntToStr(i));
+  for i := PTA_ETC1 to PTA_EAC_RG11S do
+    Check(ParseFormat(ETCN[i], f) and (f = i), '--format ' + ETCN[i]);
 
   Check(ParseRawSpec('256x128', g) and (g.width = 256) and (g.height = 128) and (g.mips = 1), '--raw WxH');
   Check(ParseRawSpec('4x4,3', g) and (g.mips = 3), '--raw WxH,mips');

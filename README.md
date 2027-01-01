@@ -1,7 +1,7 @@
 # PTA
 
 **packTexture Algorithm**: lossless recompression of **GPU block-compressed
-texture** files (BC1 to BC7), in FreePascal, with a little x86-64 assembly; no
+texture** files (BC1 to BC7, ETC1, ETC2 and EAC), in FreePascal, with a little x86-64 assembly; no
 libraries.
 
 | Component | Status |
@@ -32,7 +32,7 @@ comes back byte for byte, and nothing is written unless it verified.
 | [PDA](https://github.com/YadeWira/PDA) | documents (PDF, Office, OpenDocument, EPUB, CHM, ...) | (new) |
 | [PZA](https://github.com/YadeWira/PZA) | deflate streams: zip, gzip, zlib | packZIP |
 | [PEA](https://github.com/YadeWira/PEA) | executables (PE, ELF, Mach-O), UPX-packed or not | (new) |
-| **PTA** | GPU block-compressed textures (BC1 to BC7) | (new) |
+| **PTA** | GPU block-compressed textures (BC1 to BC7, ETC1, ETC2, EAC) | (new) |
 | [PM4A](https://github.com/YadeWira/PM4A) | M4A/MP4 audio (ALAC; AAC planned) | (new) |
 
 | Cousin | What it does | Why a cousin |
@@ -45,10 +45,12 @@ comes back byte for byte, and nothing is written unless it verified.
   maps, mip chains; named by a DX10 header or, for BC1 to BC5, by the old
   `DXT1`..`DXT5`, `ATI1`, `ATI2`, `BC4U`, `BC5U` and signed fourCC.
 - KTX 1 and KTX 2 (no supercompression) with the same blocks and shapes.
+- KTX 1, KTX 2 and PKM with ETC1, ETC2 (RGB, RGBA1, RGBA) or EAC (R11 and
+  RG11, unsigned and signed) blocks.
 - Headerless block data, when its geometry is given (`--raw`, `--index`,
   `--format`).
 
-Anything else (ASTC, ETC, ...) is stored as it is, and `pta a` says why.
+Anything else (ASTC, PVRTC, ...) is stored as it is, and `pta a` says why.
 
 ## Install
 
@@ -102,6 +104,22 @@ file by file). No BC6H textures of games or of other encoders were measured;
 signed BC6H only on images encoded here. One 2048x1024 BC6H texture with mips
 (2.8 MB) took 21 s to compress and 11 s to extract on one thread, 12 s and 6 s
 with `-th 4` (load 2 to 4).
+
+ETC1, ETC2 and EAC (headerless, all eight formats, encoded here from CC0
+images with etc2comp, etcpack and etcpak at 1024x1024 with mips; each file by
+itself, the others' figures over the blocks alone):
+
+| Set | Input | PTA | zpaq -m5 | xz -9e | zstd -19 |
+|---|---|---|---|---|---|
+| 45 textures, used for tuning | 41,244,776 | **20,816,294** | 28,994,097 | 31,020,292 | 32,355,943 |
+| 30 textures, not used for tuning | 28,661,624 | **14,700,739** | 21,434,918 | 23,439,920 | 24,632,286 |
+
+On CC0 textures of other encoders (Compressonator, etc2comp, Basis Universal;
+48 files, sharing images with the sets above) PTA's output was about 19%
+smaller than zpaq -m5's. No textures of games were measured. One file of
+repetitive data came out 19% larger than with zpaq -m5. A 699,064-byte ETC2
+RGB texture with mips took 8.8 s to compress and 4.4 s to extract on one
+thread (load 18 on 64 threads).
 
 PTA is slow: on the first set, about 0.53 MB (10^6 bytes) per CPU second to
 extract and 0.27 to compress (which decodes again to verify). With `-th 4` it

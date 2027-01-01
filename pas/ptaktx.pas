@@ -1,4 +1,4 @@
-{ KTX 1 and KTX 2 with BC1 to BC7 blocks, 2D, array or cube map. The headers, the
+{ KTX 1 and KTX 2 with BC1 to BC7, ETC1, ETC2 or EAC blocks, 2D, array or cube map. The headers, the
   key/value data, the size fields, padding and any tail are wrapper bytes;
   only the block data is taken out, so nothing is rebuilt from parsed
   fields. A texture is one array layer or face with its mip chain. }
@@ -73,6 +73,14 @@ begin
     $8E8C, $8E8D: Result := PTA_BC7;
     $8E8E: Result := PTA_BC6HS;
     $8E8F: Result := PTA_BC6H;
+    $8D64: Result := PTA_ETC1;
+    $9270: Result := PTA_EAC_R11;
+    $9271: Result := PTA_EAC_R11S;
+    $9272: Result := PTA_EAC_RG11;
+    $9273: Result := PTA_EAC_RG11S;
+    $9274, $9275: Result := PTA_ETC2_RGB;
+    $9276, $9277: Result := PTA_ETC2_RGBA1;
+    $9278, $9279: Result := PTA_ETC2_RGBA;
   else Result := 0;
   end;
 end;
@@ -88,6 +96,13 @@ begin
     143: Result := PTA_BC6H;
     144: Result := PTA_BC6HS;
     145, 146: Result := PTA_BC7;
+    147, 148: Result := PTA_ETC2_RGB;
+    149, 150: Result := PTA_ETC2_RGBA1;
+    151, 152: Result := PTA_ETC2_RGBA;
+    153: Result := PTA_EAC_R11;
+    154: Result := PTA_EAC_R11S;
+    155: Result := PTA_EAC_RG11;
+    156: Result := PTA_EAC_RG11S;
   else Result := 0;
   end;
 end;
@@ -105,7 +120,7 @@ begin
   if Le32(d, 12) <> $04030201 then Exit(No('big endian is not taken'));
   fmt := Le32(d, 28);
   format := GlFormat(fmt);
-  if (Le32(d, 16) <> 0) or (format = 0) then Exit(No('not a block format PTA takes (BC1 to BC7)'));
+  if (Le32(d, 16) <> 0) or (format = 0) then Exit(No('not a block format PTA takes (BC, ETC or EAC)'));
   layers := Le32(d, 48);
   faces := Le32(d, 52);
   why := Shape(format, Le32(d, 36), Le32(d, 40), Le32(d, 44), layers, faces, Le32(d, 56), g, elements);
@@ -154,7 +169,7 @@ begin
   if Length(d) < 80 then Exit(No('cut header'));
   vk := Le32(d, 12);
   format := VkFormat(vk);
-  if format = 0 then Exit(No('not a block format PTA takes (BC1 to BC7)'));
+  if format = 0 then Exit(No('not a block format PTA takes (BC, ETC or EAC)'));
   if Le32(d, 44) <> 0 then Exit(No('supercompressed data is not taken'));
   why := Shape(format, Le32(d, 20), Le32(d, 24), Le32(d, 28), Le32(d, 32), Le32(d, 36), Le32(d, 40), g, elements);
   if why <> '' then Exit(No(why));

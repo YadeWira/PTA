@@ -28,6 +28,8 @@ open('bc6.dds','wb').write(dds(32, 32, 1, bytes(1024), 95))
 open('other.dds','wb').write(dds(32, 32, 1, bytes(1024), 10))
 open('raw.bc6','wb').write(bytes(range(256)) * 16)
 open('raw.bc4','wb').write(bytes(64 * 64 // 2))
+open('etc.pkm','wb').write(b'PKM 20' + struct.pack('>HHHHH', 3, 64, 64, 64, 62) + bytes(16 * 16 * 16))
+open('raw.etc','wb').write(bytes(range(256)) * 16)
 open('raw.bc7','wb').write(bytes(size(64,64,1)))
 open('two.bc7','wb').write(bytes(size(64,64,1) + size(16,8,2)))
 open('two.csv','w').write('width,height,mips,offset,name\n64,64,1,0,secretname\n16,8,2,%d,other\n' % size(64,64,1))
@@ -47,7 +49,7 @@ run 2 'raw and index' a --raw=64x64 --index=two.csv raw.bc7
 run 2 '--raw for x' x --raw=64x64 zero.dds
 run 2 'index with two inputs' a --index=two.csv two.bc7 raw.bc7
 
-for f in zero.dds noise.dds bc1.dds bc6.dds other.dds junk.txt empty; do
+for f in zero.dds noise.dds bc1.dds bc6.dds other.dds etc.pkm junk.txt empty; do
   cp "$f" keep
   run 0 "a $f" a "$f"
   p=${f%.*}.pta
@@ -70,6 +72,17 @@ for f in bc6h bc6hs; do
   name=BC6H; if [ $f = bc6hs ]; then name='BC6H signed'; fi
   run 0 "list raw $f" list raw.pta
   grep -q "0: $name 64x64" out.txt; ok $? "list names $f"
+  rm -f raw.pta
+done
+"$PTA" info etc.pta | grep -q 'ETC2 RGBA'; ok $? 'pkm is coded as etc2'
+for f in etc1:128x64:ETC1 etc2rgb:128x64:'ETC2 RGB' etc2rgba1:128x64:'ETC2 RGBA1' etc2rgba:64x64:'ETC2 RGBA' \
+         eacr11:128x64:'EAC R11' eacr11s:128x64:'EAC R11 signed' eacrg11:64x64:'EAC RG11' eacrg11s:64x64:'EAC RG11 signed'; do
+  IFS=: read -r format size name <<< "$f"
+  run 0 "raw $format" a -f --format=$format --raw=$size raw.etc
+  run 0 "raw $format x" x -f raw.pta --output-dir=x
+  cmp -s raw.etc x/raw.etc; ok $? "raw $format comes back"
+  run 0 "list raw $format" list raw.pta
+  grep -q "0: $name $size" out.txt; ok $? "list names $format"
   rm -f raw.pta
 done
 run 0 'list bc1' list bc1.pta

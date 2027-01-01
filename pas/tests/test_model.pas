@@ -1,8 +1,10 @@
-{ pta1, bcx1 and bch1 against the vectors in pas/tests/vectors: each .bc7 (named
+{ pta1, bcx1, bch1 and etx1 against the vectors in pas/tests/vectors: each .bc7 (named
   kind_WxH_mips) codes to the very bytes of its .pta1, and each .bin (named
   kind_bcN_WxH_mips) to those of its .bcx, on every CPU path, and decodes
-  back; each kind_bc6_WxH_mips.bin (bc6s: signed) to those of its .bch. All
-  synthetic. The .pta1, .bcx and .bch are the C reference coders'.
+  back; each kind_bc6_WxH_mips.bin (bc6s: signed) to those of its .bch; each
+  kind_FORMAT_WxH_mips.bin of an ETC or EAC format (as --format names it) to
+  those of its .etx. All synthetic. The .pta1, .bcx, .bch and .etx are the C
+  reference coders'.
     test_model [vector folder]
     test_model c|d WxH,mips in out [format]
                                       one texture, coded stream only }
@@ -10,7 +12,7 @@ program test_model;
 
 {$I pta.inc}
 
-uses SysUtils, Classes, ptablock, ptablake3, ptamodel, ptasysinfo;
+uses SysUtils, Classes, ptablock, ptablake3, ptamodel, ptasysinfo, ptawrap;
 
 var fails, checks: Integer;
 
@@ -22,6 +24,8 @@ const
   SPLIT_HASH = '86c1725e01950a7999e31ffddf184fa9';
   BCH_SPLIT_SIZE = 32374;
   BCH_SPLIT_HASH = 'e73de6d7b6ddf73b4e5a071e8f49788d';
+  ETX_SPLIT_SIZE = 32470;
+  ETX_SPLIT_HASH = 'ca77373da4c08cadd78f27c659561321';
   BCX_SPLIT_SIZE = 223103;
   BCX_SPLIT_HASH = '94105f1d3408df64cb3cf84657377643';
 
@@ -97,7 +101,8 @@ begin
     if parts.Count = 4 then begin
       Check(Geometry(parts[2] + ',' + parts[3], g), name + ': the name');
       if parts[1] = 'bc6s' then g.format := PTA_BC6HS
-      else g.format := StrToIntDef(Copy(parts[1], 3, 1), 0);
+      else if Copy(parts[1], 1, 2) = 'bc' then g.format := StrToIntDef(Copy(parts[1], 3, 1), 0)
+      else Check(ParseFormat(parts[1], g.format), name + ': the format');
     end else
       Check((parts.Count = 3) and Geometry(parts[1] + ',' + parts[2], g), name + ': the name');
   finally
@@ -124,14 +129,14 @@ begin
 end;
 
 { cut, flipped and random streams: any answer but a crash }
-procedure Damage(const dir, name, inExt, outExt: string; const g: TPtaGeom);
+procedure Damage(const dir, name, inExt, outExt: string; const g: TPtaGeom; times: Integer = 300);
 var d, z, q, back: TBytes; i, k: Integer; r: TPtaModelStatus;
 begin
   d := Load(dir + name + inExt);
   z := Load(dir + name + outExt);
   back := nil;
   SetLength(back, Length(d));
-  for k := 0 to 299 do begin
+  for k := 0 to times - 1 do begin
     q := Copy(z);
     case k mod 3 of
       0: SetLength(q, Random(Length(z)));
@@ -300,6 +305,71 @@ begin
   Check(bad = 0, 'BC6H blocks that do not come back: ' + IntToStr(bad));
 end;
 
+{ the ETC and EAC parsers and packers: any 8 bytes come back }
+procedure RepackEtc;
+var a, b: array[0..7] of Byte; n, k, kind, bad: Integer;
+begin
+  RandSeed := 8;
+  bad := 0;
+  for n := 0 to 300000 - 1 do begin
+    kind := n mod 3;                       { colour, RGBA1 colour, EAC }
+    for k := 0 to 7 do a[k] := Random(256);
+    PtameRepack(kind = 2, kind = 1, @a[0], @b[0]);
+    if not CompareMem(@a[0], @b[0], 8) then Inc(bad);
+  end;
+  Check(bad = 0, 'ETC and EAC half blocks that do not come back: ' + IntToStr(bad));
+end;
+
+{ etx1: the counts of its stripes, and the pinned bytes of an ETC2 RGBA1
+  texture of two stripes and a tail on every CPU path }
+procedure SegmentedEtx;
+var g: TPtaGeom; d, z, back: TBytes; p: TCpuPath; i: SizeInt; k, f: Integer; seed: LongWord; path, hex: string; h: THash16;
+
+  procedure Cut(w, hh: LongWord; mips, segments, stripes: Integer);
+  begin
+    g.width := w; g.height := hh; g.mips := mips;
+    Check((PtaModelSegments(g) = segments) and (PtaModelStripes(g) = stripes),
+      Format('format %d %dx%d,%d: %d segments, %d stripes', [g.format, w, hh, mips,
+        PtaModelSegments(g), PtaModelStripes(g)]));
+  end;
+
+begin
+  g := Default(TPtaGeom);
+  for f := PTA_ETC1 to PTA_EAC_RG11S do begin
+    g.format := f;
+    Cut(2048, 2048, 12, 1, 1);
+    Cut(4096, 1032, 13, 3, 2);
+    Cut(4096, 4096, 13, 5, 4);
+  end;
+
+  g.format := PTA_ETC2_RGBA1;
+  g.width := 4096; g.height := 1032; g.mips := 13;
+  d := nil;
+  SetLength(d, PtaGeomBytes(g));      { zeros, and every 64th block an uneven one }
+  seed := 1;
+  i := 0;
+  while i < Length(d) do begin
+    for k := 0 to 7 do begin
+      seed := (seed * 75 + 74) mod 65537;
+      if (k < 4) or (i mod 4096 = 0) then d[i + k] := Byte(seed shr 8) else d[i + k] := Byte(i shr 12);
+    end;
+    Inc(i, 512);
+  end;
+  for p := Low(TCpuPath) to High(TCpuPath) do begin
+    if not SetCpuPath(p) then Continue;
+    path := 'etx split on ' + CPU_PATH_NAMES[p];
+    Check(Encode(g, d, z) = msOK, path + ': encode');
+    h := Blake3_128(z);
+    hex := '';
+    for k := 0 to High(h) do hex := hex + LowerCase(IntToHex(h[k], 2));
+    Check((Length(z) = ETX_SPLIT_SIZE) and (hex = ETX_SPLIT_HASH), path + ': ' + IntToStr(Length(z)) + ' B, ' + hex);
+    back := nil;
+    SetLength(back, Length(d));
+    Check((PtaModelDecode(PTA_CODEC_ETX1, g, @z[0], Length(z), @back[0], Length(back)) = msOK)
+      and Same(back, d), path + ': decode');
+  end;
+end;
+
 procedure One;
 var g: TPtaGeom; d, z: TBytes;
 begin
@@ -319,7 +389,7 @@ begin
   Save(ParamStr(4), z);
 end;
 
-var dir: string; r: TSearchRec; g: TPtaGeom; k: Integer;
+var dir, path: string; r: TSearchRec; g: TPtaGeom; k: Integer;
 begin
   if (ParamStr(1) = 'c') or (ParamStr(1) = 'd') then begin
     One;
@@ -337,8 +407,10 @@ begin
     repeat
       if Pos('_bc6', r.Name) > 0 then
         Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bch', PTA_CODEC_BCH1)
+      else if Pos('_bc', r.Name) > 0 then
+        Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bcx', PTA_CODEC_BCX1)
       else
-        Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.bcx', PTA_CODEC_BCX1);
+        Vector(dir, ChangeFileExt(r.Name, ''), '.bin', '.etx', PTA_CODEC_ETX1);
     until FindNext(r) <> 0;
     FindClose(r);
   end;
@@ -346,7 +418,9 @@ begin
   Segmented;
   SegmentedBcx;
   SegmentedBch;
+  SegmentedEtx;
   Repack;
+  RepackEtc;
   RandSeed := 12345;
   g := Default(TPtaGeom);
   g.format := PTA_BC7;
@@ -367,6 +441,19 @@ begin
     Damage(dir, 'rand_bc6' + Copy('s', 1, k) + '_33x17_1', '.bin', '.bch', g);
     g.width := 64; g.height := 64; g.mips := 7;
     Damage(dir, 'ramp_bc6' + Copy('s', 1, k) + '_64x64_7', '.bin', '.bch', g);
+  end;
+  for k := 0 to 3 do begin
+    case k of
+      0: path := 'etc2rgb';
+      1: path := 'etc2rgba1';
+      2: path := 'etc2rgba';
+    else path := 'eacrg11s';
+    end;
+    ParseFormat(path, g.format);
+    g.width := 33; g.height := 17; g.mips := 1;
+    Damage(dir, 'rand_' + path + '_33x17_1', '.bin', '.etx', g, 90);
+    g.width := 64; g.height := 64; g.mips := 7;
+    Damage(dir, 'ramp_' + path + '_64x64_7', '.bin', '.etx', g, 90);
   end;
   Writeln('test_model: ', checks - fails, ' of ', checks, ' checks passed');
   if fails > 0 then Halt(1);

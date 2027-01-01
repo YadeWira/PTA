@@ -97,6 +97,21 @@ function PtamhDecodeSeg(width, height: LongWord; mips: Integer; sgn: Boolean; se
 { for the tests: a BC6H block taken apart and put back (dst = src always) }
 procedure PtamhRepack(src, dst: PByte);
 
+{ The same for ETC1, ETC2 and EAC (ptametc.inc). fmt: 0 ETC1, 1 RGB,
+  2 RGBA1, 3 RGBA, 4 R11, 5 R11 signed, 6 RG11, 7 RG11 signed; 8 bytes a
+  block, 16 for 3, 6 and 7; stripes of its own size. }
+function PtameSegments(width, height: LongWord; mips: Integer): LongInt;
+function PtameStripes(width, height: LongWord; mips: Integer): LongInt;
+function PtameSegBytes(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtameSegWorkspace(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt): QWord;
+function PtameEncodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt; src, dst: PByte;
+  cap: SizeUInt; out len: SizeUInt; ws: Pointer; kern: LongInt): Integer;
+function PtameDecodeSeg(fmt: LongInt; width, height: LongWord; mips: Integer; seg: LongInt; src: PByte;
+  srcLen: SizeUInt; dst: PByte; ws: Pointer; kern: LongInt): Integer;
+{ for the tests: a colour half block (punch: of RGBA1) or an EAC one taken
+  apart and put back (dst = src always) }
+procedure PtameRepack(eac, punch: Boolean; src, dst: PByte);
+
 implementation
 
 {$I ptamtab.inc}
@@ -2959,6 +2974,17 @@ end;
 
 {$I ptambcx.inc}
 {$I ptambch.inc}
+{$I ptametc.inc}
+
+function PtameStripes(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := StripesAt(width, height, mips, ETC_SEG_BLOCKS);
+end;
+
+function PtameSegments(width, height: LongWord; mips: Integer): LongInt;
+begin
+  Result := SegmentsAt(width, height, mips, ETC_SEG_BLOCKS);
+end;
 
 initialization
   InitRates;

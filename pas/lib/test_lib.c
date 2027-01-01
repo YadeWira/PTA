@@ -229,8 +229,9 @@ int main(int argc, char **argv) {
   bad = t; bad.format = 99; check(pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "unknown format");
   bad = t; bad.format = 9;
   check(!pta_data_size(&bad) && pta_compress(&bad, d, n, &z, &zn, 0, 1) == PTA_E_NOT_TAKEN, "format 9");
-  const int fmts[] = {PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC6H, PTA_BC6HS};
-  for (int k = 0; k < 7; k++) {
+  const int fmts[] = {PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC6H, PTA_BC6HS, PTA_ETC1, PTA_ETC2_RGB,
+                      PTA_ETC2_RGBA1, PTA_ETC2_RGBA, PTA_EAC_R11, PTA_EAC_R11S, PTA_EAC_RG11, PTA_EAC_RG11S};
+  for (int k = 0; k < 15; k++) {
     int f = fmts[k];
     pta_texture b = {(uint32_t)f, 64, 64, 7};
     size_t bn = pta_data_size(&b), back_n = 0;
@@ -238,7 +239,9 @@ int main(int argc, char **argv) {
     size_t bzn = 0;
     unsigned char *bd = malloc(bn);
     for (size_t i = 0; i < bn; i++) bd[i] = (unsigned char)((i % 8) * 17 + i / 512);
-    check(bn == (size_t)(f == PTA_BC1 || f == PTA_BC4 ? 2744 : 5488), "BCn data_size");
+    int small = f == PTA_BC1 || f == PTA_BC4 || f == PTA_ETC1 || f == PTA_ETC2_RGB || f == PTA_ETC2_RGBA1 ||
+                f == PTA_EAC_R11 || f == PTA_EAC_R11S;
+    check(bn == (size_t)(small ? 2744 : 5488), "BCn data_size");
     check(pta_compress(&b, bd, bn, &bz, &bzn, 0, 2) == PTA_OK && bzn < bn, "BCn compress");
     check(pta_decompress(bz, bzn, &back, &back_n, 0, 2) == PTA_OK && back_n == bn && !memcmp(back, bd, bn),
           "BCn round trip");

@@ -26,6 +26,9 @@ function SampleKtx2(w, h, mips, layers, faces, seed: LongWord): TBytes;
 function SampleHalves(n: SizeInt): TBytes;
 { a DDS with the old 128-byte header and a fourCC; cube: six faces }
 function SampleFourCC(const fourcc: string; format: Byte; w, h, mips: LongWord; cube: Boolean): TBytes;
+{ a PKM 2.0 file of the PKM type `kind` with `tail` extra bytes; format: the
+  PTA format that type names }
+function SamplePkm(kind, format: Byte; w, h: LongWord; tail: Integer): TBytes;
 
 function RunSelftest(quiet: Boolean; onePath: Boolean = False; only: TCpuPath = cpPlain): Integer;
 
@@ -228,6 +231,33 @@ begin
   Move(blocks[0], Result[128], size);
 end;
 
+function SamplePkm(kind, format: Byte; w, h: LongWord; tail: Integer): TBytes;
+var g: TPtaGeom; size: SizeInt; i: Integer; blocks: TBytes;
+
+  procedure Be16(at: SizeInt; v: LongWord);
+  begin
+    Result[at] := Byte(v shr 8);
+    Result[at + 1] := Byte(v);
+  end;
+
+begin
+  g.format := format; g.level := 0; g.width := w; g.height := h; g.mips := 1;
+  size := PtaGeomBytes(g);
+  Result := nil;
+  SetLength(Result, 16 + size + tail);
+  Set32(Result, 0, $204D4B50);
+  Result[4] := Ord('2');
+  Result[5] := Ord('0');
+  Be16(6, kind);
+  Be16(8, (w + 3) and not LongWord(3));
+  Be16(10, (h + 3) and not LongWord(3));
+  Be16(12, w);
+  Be16(14, h);
+  blocks := SampleHalves(size);
+  Move(blocks[0], Result[16], size);
+  for i := 0 to tail - 1 do Result[16 + size + i] := Byte(i + 1);
+end;
+
 { the sample blocks after `head` bytes replaced by BC1 to BC5 ones }
 procedure Halves(var d: TBytes; head: SizeInt);
 var b: TBytes;
@@ -278,6 +308,18 @@ begin
       raw.format := PTA_BC6HS;
       raw.geom.width := 64; raw.geom.height := 64; raw.geom.mips := 1;
     end;
+    13: begin                                                   { KTX 1, ETC2 RGBA }
+      data := SampleKtx1(64, 32, 1, 0, 1, 9);
+      Set32(data, 28, $9278);
+      Halves(data, 64 + 8 + 4);
+    end;
+    14: begin                                                   { raw ETC2 RGBA1 with mips }
+      data := SampleHalves(1384);
+      raw.kind := riRaw;
+      raw.format := PTA_ETC2_RGBA1;
+      raw.geom.width := 64; raw.geom.height := 32; raw.geom.mips := 7;
+    end;
+    15: data := SamplePkm(8, PTA_EAC_RG11S, 62, 30, 3);         { PKM, EAC RG11 signed }
   else
     begin                                                       { DX10, BC5 signed }
       data := SampleDds(32, 32, 6, 2, False, 3, 5);

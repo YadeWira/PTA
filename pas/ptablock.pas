@@ -13,11 +13,16 @@ interface
 const
   PTA_BC1 = 1; PTA_BC2 = 2; PTA_BC3 = 3; PTA_BC4 = 4; PTA_BC5 = 5; PTA_BC6H = 6; PTA_BC7 = 7;   { as pta.h }
   PTA_BC6HS = 8;               { BC6H, signed (SF16) }
-  PTA_FORMATS = [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC6H, PTA_BC7, PTA_BC6HS];
+  { ETC and EAC, in the order of the model's formats }
+  PTA_ETC1 = 16; PTA_ETC2_RGB = 17; PTA_ETC2_RGBA1 = 18; PTA_ETC2_RGBA = 19;
+  PTA_EAC_R11 = 20; PTA_EAC_R11S = 21; PTA_EAC_RG11 = 22; PTA_EAC_RG11S = 23;
+  PTA_FORMATS = [PTA_BC1, PTA_BC2, PTA_BC3, PTA_BC4, PTA_BC5, PTA_BC6H, PTA_BC7, PTA_BC6HS,
+    PTA_ETC1..PTA_EAC_RG11S];
   PTA_CODEC_STORED = 0;        { the blocks as they are; the caller handles it }
   PTA_CODEC_PTA1   = 1;        { "pta1", BC7 }
   PTA_CODEC_BCX1   = 2;        { "bcx1", BC1 to BC5 }
   PTA_CODEC_BCH1   = 3;        { "bch1", BC6H and signed BC6H }
+  PTA_CODEC_ETX1   = 4;        { "etx1", ETC1, ETC2 and EAC }
   PTA_MAX_DIM  = 65536;
   PTA_MAX_MIPS = 17;
 
@@ -108,7 +113,9 @@ begin
   if w = 0 then w := 1;
   h := g.height shr level;
   if h = 0 then h := 1;
-  if (g.format = PTA_BC1) or (g.format = PTA_BC4) then block := 8 else block := 16;
+  if g.format in [PTA_BC1, PTA_BC4, PTA_ETC1, PTA_ETC2_RGB, PTA_ETC2_RGBA1, PTA_EAC_R11, PTA_EAC_R11S] then
+    block := 8
+  else block := 16;
   Result := QWord((w + 3) div 4) * QWord((h + 3) div 4) * block;
 end;
 
@@ -123,6 +130,7 @@ function PtaModelCodec(format: Byte): Byte;
 begin
   if format = PTA_BC7 then Result := PTA_CODEC_PTA1
   else if (format = PTA_BC6H) or (format = PTA_BC6HS) then Result := PTA_CODEC_BCH1
+  else if format in [PTA_ETC1..PTA_EAC_RG11S] then Result := PTA_CODEC_ETX1
   else if format in PTA_FORMATS then Result := PTA_CODEC_BCX1
   else Result := PTA_CODEC_STORED;
 end;
@@ -137,11 +145,17 @@ begin
   Result := (format = PTA_BC6H) or (format = PTA_BC6HS);
 end;
 
+function IsEtc(format: Byte): Boolean; inline;
+begin
+  Result := (format >= PTA_ETC1) and (format <= PTA_EAC_RG11S);
+end;
+
 function PtaModelSegments(const g: TPtaGeom): Integer;
 begin
   if not Coded(g) then Result := 1
   else if g.format = PTA_BC7 then Result := PtamSegments(g.width, g.height, g.mips)
   else if IsBc6(g.format) then Result := PtamhSegments(g.width, g.height, g.mips)
+  else if IsEtc(g.format) then Result := PtameSegments(g.width, g.height, g.mips)
   else Result := PtamxSegments(g.width, g.height, g.mips);
 end;
 
@@ -150,6 +164,7 @@ begin
   if not Coded(g) then Result := 1
   else if g.format = PTA_BC7 then Result := PtamStripes(g.width, g.height, g.mips)
   else if IsBc6(g.format) then Result := PtamhStripes(g.width, g.height, g.mips)
+  else if IsEtc(g.format) then Result := PtameStripes(g.width, g.height, g.mips)
   else Result := PtamxStripes(g.width, g.height, g.mips);
 end;
 
@@ -158,6 +173,7 @@ begin
   if not Coded(g) then Result := PtaGeomBytes(g)
   else if g.format = PTA_BC7 then Result := PtamSegBytes(g.width, g.height, g.mips, seg)
   else if IsBc6(g.format) then Result := PtamhSegBytes(g.width, g.height, g.mips, seg)
+  else if IsEtc(g.format) then Result := PtameSegBytes(g.format - PTA_ETC1, g.width, g.height, g.mips, seg)
   else Result := PtamxSegBytes(g.format, g.width, g.height, g.mips, seg);
 end;
 
@@ -166,6 +182,7 @@ begin
   if not Coded(g) then Result := 0
   else if g.format = PTA_BC7 then Result := PtamSegWorkspace(g.width, g.height, g.mips, seg)
   else if IsBc6(g.format) then Result := PtamhSegWorkspace(g.width, g.height, g.mips, seg)
+  else if IsEtc(g.format) then Result := PtameSegWorkspace(g.format - PTA_ETC1, g.width, g.height, g.mips, seg)
   else Result := PtamxSegWorkspace(g.format, g.width, g.height, g.mips, seg);
 end;
 
@@ -237,6 +254,8 @@ begin
     if g.format = PTA_BC7 then r := PtamEncodeSeg(g.width, g.height, g.mips, seg, src, dst, dstCap, n, ws, Kernels)
     else if IsBc6(g.format) then
       r := PtamhEncodeSeg(g.width, g.height, g.mips, g.format = PTA_BC6HS, seg, src, dst, dstCap, n, ws, Kernels)
+    else if IsEtc(g.format) then
+      r := PtameEncodeSeg(g.format - PTA_ETC1, g.width, g.height, g.mips, seg, src, dst, dstCap, n, ws, Kernels)
     else r := PtamxEncodeSeg(g.format, g.width, g.height, g.mips, seg, src, dst, dstCap, n, ws, Kernels);
     case r of
       PTAM_OK: begin
@@ -266,6 +285,8 @@ begin
     if g.format = PTA_BC7 then r := PtamDecodeSeg(g.width, g.height, g.mips, seg, src, srcLen, dst, ws, Kernels)
     else if IsBc6(g.format) then
       r := PtamhDecodeSeg(g.width, g.height, g.mips, g.format = PTA_BC6HS, seg, src, srcLen, dst, ws, Kernels)
+    else if IsEtc(g.format) then
+      r := PtameDecodeSeg(g.format - PTA_ETC1, g.width, g.height, g.mips, seg, src, srcLen, dst, ws, Kernels)
     else r := PtamxDecodeSeg(g.format, g.width, g.height, g.mips, seg, src, srcLen, dst, ws, Kernels);
     if r = PTAM_OK then Result := msOK else Result := msData;
   except

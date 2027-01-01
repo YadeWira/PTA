@@ -281,6 +281,14 @@ begin
     PTA_BC6H: Result := 'BC6H';
     PTA_BC6HS: Result := 'BC6H signed';
     PTA_BC7: Result := 'BC7';
+    PTA_ETC1: Result := 'ETC1';
+    PTA_ETC2_RGB: Result := 'ETC2 RGB';
+    PTA_ETC2_RGBA1: Result := 'ETC2 RGBA1';
+    PTA_ETC2_RGBA: Result := 'ETC2 RGBA';
+    PTA_EAC_R11: Result := 'EAC R11';
+    PTA_EAC_R11S: Result := 'EAC R11 signed';
+    PTA_EAC_RG11: Result := 'EAC RG11';
+    PTA_EAC_RG11S: Result := 'EAC RG11 signed';
   else Result := '?';
   end;
 end;

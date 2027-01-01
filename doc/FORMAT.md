@@ -7,7 +7,7 @@ Little endian. Not frozen before 0.9.0.
 | 0 | 4 | magic `P T A $1A` |
 | 4 | 1 | format = 1 |
 | 5 | 1 | flags: bit 0 = stored (the payload is the original) |
-| 6 | 1 | source: 0 raw blocks, 1 DDS, 2 KTX 1, 3 KTX 2 |
+| 6 | 1 | source: 0 raw blocks, 1 DDS, 2 KTX 1, 3 KTX 2, 4 PKM |
 | 7 | 1 | length n of the original's extension, 0 to 15 (letters, digits, `_`, `-`) |
 | 8 | 8 | original size |
 | 16 | 16 | BLAKE3-128 of the original |
@@ -17,8 +17,9 @@ Stored: the original follows. Otherwise:
 
 1. `u32` textures (1 to 65536), `u32` segments, `u32` wrapper length.
 2. Texture table, 16 bytes each: `u8` format (1 to 7 = BC1 to BC7, 8 =
-   BC6H signed; 6 is BC6H unsigned), `u8` codec (0 stored, 1 `pta1` for BC7, 2
-   `bcx1` for BC1 to BC5, 3 `bch1` for BC6H), `u8` mips, `u8` coding level (0; anything
+   BC6H signed; 6 is BC6H unsigned; 16 ETC1, 17 ETC2 RGB, 18 ETC2 RGBA1,
+   19 ETC2 RGBA, 20 EAC R11, 21 R11 signed, 22 RG11, 23 RG11 signed), `u8` codec (0 stored, 1 `pta1` for BC7, 2
+   `bcx1` for BC1 to BC5, 3 `bch1` for BC6H, 4 `etx1` for ETC and EAC), `u8` mips, `u8` coding level (0; anything
    else means "written by a newer PTA"), `u32` width,
    `u32` height, `u32` coded length.
 3. Segment table: `u8` kind, then for 0: `u32` length (the next wrapper

@@ -19,8 +19,8 @@ const
   PTA_HEADER = 32;        { the fixed part, before the extension }
   PTA_MAX_EXT = 15;
 
-  PTA_SRC_RAW = 0; PTA_SRC_DDS = 1; PTA_SRC_KTX1 = 2; PTA_SRC_KTX2 = 3;
-  PTA_SOURCE_NAMES: array[0..3] of string = ('raw blocks', 'DDS', 'KTX 1', 'KTX 2');
+  PTA_SRC_RAW = 0; PTA_SRC_DDS = 1; PTA_SRC_KTX1 = 2; PTA_SRC_KTX2 = 3; PTA_SRC_PKM = 4;
+  PTA_SOURCE_NAMES: array[0..4] of string = ('raw blocks', 'DDS', 'KTX 1', 'KTX 2', 'PKM');
 
   SEG_WRAP = 0;           { the next len wrapper bytes }
   SEG_LEVEL = 1;          { level `level` of texture `tex` }
@@ -290,7 +290,7 @@ begin
   if c.flags and not PTA_FLAG_STORED <> 0 then raise EPtaNewer.Create('written by a newer PTA (unknown flag)');
   c.stored := c.flags and PTA_FLAG_STORED <> 0;
   c.source := U8;
-  if c.source > PTA_SRC_KTX2 then raise EPtaNewer.Create('written by a newer PTA (unknown source)');
+  if c.source > PTA_SRC_PKM then raise EPtaNewer.Create('written by a newer PTA (unknown source)');
   n := U8;
   if n > PTA_MAX_EXT then raise EPtaData.Create('bad extension length');
   c.origSize := U64;
@@ -331,7 +331,7 @@ begin
     t.codedLen := U32;
     if not (t.geom.format in PTA_FORMATS) then
       raise EPtaNewer.Create('written by a newer PTA (unknown block format)');
-    if t.codec > PTA_CODEC_BCH1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
+    if t.codec > PTA_CODEC_ETX1 then raise EPtaNewer.Create('written by a newer PTA (unknown codec)');
     if z <> 0 then raise EPtaNewer.Create('written by a newer PTA (unknown coding level)');
     if not PtaGeomValid(t.geom) then raise EPtaData.Create('bad texture geometry');
     bytes := PtaGeomBytes(t.geom);

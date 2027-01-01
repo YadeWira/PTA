@@ -1,7 +1,8 @@
 # The codecs
 
 `pta1` codes BC7; [`bcx1`](#bcx1-bc1-to-bc5) codes BC1 to BC5;
-[`bch1`](#bch1-bc6h) codes BC6H.
+[`bch1`](#bch1-bc6h) codes BC6H; [`etx1`](#etx1-etc1-etc2-and-eac) codes ETC1,
+ETC2 and EAC.
 
 ## pta1: BC7
 
@@ -23,7 +24,7 @@ texture are pinned by a hash in `test_model`, from the Pascal coder.
 A texture is coded as one or more segments, each a stream with a model of its
 own. With `bw x bh` blocks in level 0, a stripe is `H` block rows of it, `H`
 the smallest power of two from 8 up with `H * bw >= 65536` for pta1 and bch1,
-`H * bw >= 262144` for bcx1. If `bh <= H` the
+`H * bw >= 262144` for bcx1 and etx1. If `bh <= H` the
 texture is one segment. Otherwise there are `ceil(bh / H)` stripes; stripe `k`
 holds, of each level `l <= min(log2 H, mips - 1)`, block rows `k * (H >> l)`
 up to `(k + 1) * (H >> l)` (as far as the level goes), largest level first.
@@ -31,12 +32,13 @@ The remaining levels, if any, make one more segment. Within a segment nothing
 above its first row of a level is used (no top block, no pixels above).
 Stripes are independent; the last segment reads the parent level they wrote.
 2048x2048: pta1 4 stripes and the tail, bcx1 one segment; 4096x4096: bcx1 4 stripes and
-the tail; 1024x1024 and smaller: one segment. bch1 is cut as pta1.
+the tail; 1024x1024 and smaller: one segment. bch1 is cut as pta1, etx1 as bcx1.
 
 ## Interface
 
     PtamSegments, PtamStripes      how many segments, how many independent (PtamxSegments,
-                                   PtamxStripes: BC1 to BC5; Ptamh...: BC6H)
+                                   PtamxStripes: BC1 to BC5; Ptamh...: BC6H;
+                                   Ptame...: ETC and EAC)
     PtamSegBytes, PtamSegWorkspace a segment's block bytes and workspace
     PtamEncodeSeg(..., kern)       PTAM_OK | PTAM_NOT_SMALLER (more than cap) | PTAM_INTERNAL
     PtamDecodeSeg(..., kern)       PTAM_OK | PTAM_DATA
@@ -246,9 +248,47 @@ mixers in Pascal, `avx2` in assembly; the bytes are the same.
 APM, and two block rows of pixels of the level and of the larger one: about
 10 MB for a 256x256 texture, 23 MB from 512x512 up.
 
+## etx1: ETC1, ETC2 and EAC
+
+`pas/ptametc.inc`, part of `ptamodel`, is the normative text. It was written
+first as a C model; the Pascal code writes the same streams on the 42 synthetic
+vectors (`pas/tests/vectors/*_etc*` and `*_eac*`, `.bin` and `.etx`), which are
+single segments. The coder, the modelled bit and its kernels are pta1's. A
+block is one or two halves of 8 bytes: colour (ETC1, ETC2 RGB and RGBA1), EAC
+alpha then colour (ETC2 RGBA), one or two EAC planes (R11, RG11). ETC1 and
+ETC2 RGB are coded alike. Segments are cut by bcx1's rule (stripes of 262144
+blocks).
+
+**Blocks.** All five colour modes (individual, differential, T, H, planar) and
+the EAC half are parsed into fields and packed back, so that
+`pack(unpack(x)) == x` for any 8 bytes; the unused bits of T, H and planar are
+kept as their difference from the value an encoder normally puts there.
+
+**Pixels** are kept as RGBA (colour) and as 11-bit values (EAC planes; alpha is
+scaled up, signed values offset by 1024). From level 1 on each pixel is guessed
+as the mean of 2x2 pixels of the larger level; in level 0, from the row above
+and the column to the left.
+
+**Order**, per half block: up to five "the same as" flags (the left half, the
+one above, one at a running distance or after the last two halves, the one
+last seen between this left and this top one, the one that last followed one of
+them); a hit ends the half. Otherwise, colour: the opaque bit (RGBA1), mode,
+flip, base colours (G, R, B, each predicted from the guessed mean of its
+subblock, R and B corrected by G's error) and tables; T and H: two colours from
+two clusters of the guessed pixels; planar: a plane fitted to them; the unused
+bits. EAC: multiplier, table, base. Then the 16 indices, as ranks along the
+palette (by luminance, or by modifier), with 9 pixel predictors as in bcx1 and
+the sum of the ranks of the subblock so far.
+
+**Memory** of a segment: `48 * 2^tlog` bytes of counters, `tlog` by the
+segment's half blocks up to 20 (capping it at 18 cost 0.3% on a sample, at 19
+0.1%), about 3.7 MB of mixer, predictor and repetition state, and two block
+rows of pixels of the level and four of the larger one: about 7 MB (10 MB with
+two halves) for a 256x256 texture, 54 MB from 1024x1024 up.
+
 ## Files
 
-`pas/ptambch.inc`; `tools/mkvectors_bch.py`; `pas/ptamodel.pas`; `pas/ptambcx.inc`; `tools/mkvectors_bcx.py`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
+`pas/ptametc.inc`; `tools/mkvectors_etc.py`; `pas/ptambch.inc`; `tools/mkvectors_bch.py`; `pas/ptamodel.pas`; `pas/ptambcx.inc`; `tools/mkvectors_bcx.py`; `pas/ptamtab.inc`, written by `tools/gentab.py`;
 `pas/ptablock.pas` (what the container sees); `pas/tests/test_model.pas`;
 `pas/tests/vectors/` (input `.bc7`, expected `.pta1`, name
 `kind_WxH_mips`), synthetic, made by `tools/mkvectors.py`.

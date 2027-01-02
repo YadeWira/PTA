@@ -125,7 +125,7 @@ Little endian. Not frozen before 0.9.0.
 | 0 | 4 | magic `P T A $1A` |
 | 4 | 1 | format = 1 |
 | 5 | 1 | flags: bit 0 = stored (the payload is the original as it is) |
-| 6 | 1 | source: 0 raw blocks, 1 DDS, 2 KTX 1, 3 KTX 2 |
+| 6 | 1 | source: 0 raw blocks, 1 DDS, 2 KTX 1, 3 KTX 2, 4 PKM |
 | 7 | 1 | length n of the original's extension, 0 to 15 (letters, digits, `_`, `-`) |
 | 8 | 8 | original size |
 | 16 | 16 | BLAKE3-128 of the original |
@@ -196,7 +196,7 @@ decoded so far and the other mip levels), rewritten in integers.
 As the family's CLI.md, including output naming, exit codes (0, 1, 2, 3 and
 signals), durable writes, `--json` and wildcard expansion on Windows.
 
-    pta a [options] FILE...     tex.dds / .ktx / .ktx2 -> tex.pta
+    pta a [options] FILE...     tex.dds / .ktx / .ktx2 / .pkm -> tex.pta
     pta x [options] FILE...     tex.pta -> tex.dds (the original's extension)
     pta list FILE...            textures, original and stored size, hash
     pta t FILE...               extract and verify in memory
@@ -210,7 +210,7 @@ Options: `-o`, `--output-dir`, `-f`, `-th N` (default: processors, up to 8),
 `--max-output` (256M), `--keep-corrupt`, `--no-verify`, `--no-sync`,
 `--clean-temps`, `-n`, `-q`, `--stats`, `--json`, `--cpu=PATH` (`plain`; `sse2` and `avx2` on x86-64), `-r`, `--with-file`, `--`.
 
-PTA's own, for headerless block data (`a`, `info`):
+PTA's own, for headerless block data (`a`, `info`, `report`, `bench`):
 
 - `--raw=WxH[,mips]`: each input is one texture of that geometry.
 - `--format=NAME`: the block format of `--raw` and `--index` (bc7;

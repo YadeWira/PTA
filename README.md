@@ -10,7 +10,7 @@ x86-64 assembly; no libraries. A new codec and format of its own.
 | Latest release | [![Release][relBadge]][relLink] |
 
 ```sh
-pta a tex.dds     # -> tex.pta, 49% to 84% smaller on the sets below
+pta a tex.dds     # -> tex.pta, 39% to 84% smaller on the sets below
 pta x tex.pta     # -> tex.dds, the same file byte for byte
 ```
 
@@ -75,15 +75,15 @@ The command's manual is [doc/CLI.md](doc/CLI.md).
 
 ## Against other compressors
 
-Each compressor's whole output against its input, one file at a time. PTA's
-sizes are 0.1.0's, measured again in January 2027; the other compressors' are
-from December 2026.
+Each compressor's whole output against its input, one file at a time,
+measured in January 2027 with PTA 0.1.0, zpaq 7.15, xz 5.8.3, 7-Zip 25.01 and
+zstd 1.5.7.
 
 | Set (BC7) | Input | PTA | zpaq -m5 | xz -9e | 7-Zip -mx9 | zstd -19 |
 |---|---|---|---|---|---|---|
-| game A, 12 textures, headerless | 44,040,512 | **8,893,737** | 13,155,511 | 14,915,808 | 14,921,305 | 16,193,311 |
-| game A, 33 other textures, headerless | 44,037,984 | **7,253,509** | 11,560,712 | 13,272,172 | 13,280,026 | 14,830,542 |
-| 12 CC0 DDS files | 20,973,520 | **8,256,873** | 10,575,137 | 11,506,104 | 11,511,546 | 12,015,451 |
+| game A, 12 textures, headerless | 44,040,512 | **8,893,737** | 13,155,471 | 14,915,808 | 14,921,305 | 16,193,311 |
+| game A, 33 other textures, headerless | 44,037,984 | **7,253,509** | 11,560,686 | 13,272,172 | 13,280,034 | 14,830,542 |
+| 12 CC0 DDS files | 20,973,520 | **8,256,873** | 10,574,763 | 11,506,104 | 11,511,706 | 12,015,451 |
 
 PTA's output was 22% to 37% smaller than zpaq -m5's. The model was tuned on
 the first set; the other two were not used for tuning.
@@ -94,14 +94,14 @@ not published):
 
 | Set | Input | PTA | zpaq -m5 | xz -9e |
 |---|---|---|---|---|
-| CC0, BC1 | 10,573,248 | **3,281,478** | 3,885,886 | 4,424,044 |
-| CC0, BC2 | 18,525,056 | **3,850,598** | 4,984,089 | 5,765,116 |
-| CC0, BC3 | 22,282,464 | **3,513,212** | 4,458,225 | 5,126,668 |
-| CC0, BC4 | 11,359,680 | **3,243,965** | 4,129,783 | 4,599,940 |
-| CC0, BC5 | 19,573,632 | **7,653,809** | 9,862,063 | 9,368,348 |
-| game B, BC1, 146 textures | 24,253,368 | **11,073,427** | 14,227,149 | 16,059,672 |
-| game B, BC2, 85 textures | 24,897,344 | **4,150,983** | 4,854,506 | 5,255,304 |
-| game B, BC3, 121 textures | 24,011,776 | **6,693,949** | 9,458,340 | 10,894,184 |
+| CC0, BC1 | 10,573,248 | **3,281,478** | 3,885,854 | 4,424,044 |
+| CC0, BC2 | 18,525,056 | **3,850,598** | 4,984,057 | 5,765,116 |
+| CC0, BC3 | 22,282,464 | **3,513,212** | 4,458,193 | 5,126,668 |
+| CC0, BC4 | 11,359,680 | **3,243,965** | 4,129,751 | 4,599,940 |
+| CC0, BC5 | 19,573,632 | **7,653,809** | 9,862,029 | 9,368,348 |
+| game B, BC1, 146 textures | 24,253,368 | **11,073,427** | 14,227,114 | 16,059,672 |
+| game B, BC2, 85 textures | 24,897,344 | **4,150,983** | 4,854,470 | 5,255,304 |
+| game B, BC3, 121 textures | 24,011,776 | **6,693,949** | 9,458,304 | 10,894,184 |
 
 PTA's output was 14% to 29% smaller than zpaq -m5's on these. The BC1 to BC5
 model was tuned on another split of the game textures and on textures made
@@ -109,11 +109,11 @@ here; it was not tuned on the sets above.
 
 BC6H (unsigned, six CC0 HDRI DDS textures of one encoder that were not used
 for tuning): input 3,496,216, PTA **2,140,872**, zpaq -m5 2,999,136, xz -9e
-3,104,904, zstd -19 3,230,995 (the others' figures are over the blocks alone,
+3,104,856, zstd -19 3,230,995 (the others' figures are over the blocks alone,
 file by file). No BC6H textures of games or of other encoders were measured;
 signed BC6H only on images encoded here. One 2048x1024 BC6H texture with mips
-(2.8 MB) took 21 s to compress and 11 s to extract on one thread, 12 s and 6 s
-with `-th 4` (load 2 to 4).
+(2.8 MB) took 22 s to compress and 11 s to extract on one thread, 12 s and 6 s
+with `-th 4` (load 9 to 15).
 
 ETC1, ETC2 and EAC (headerless, all eight formats, encoded here from CC0
 images with etc2comp, etcpack and etcpak at 1024x1024 with mips; each file by
@@ -121,32 +121,32 @@ itself, the others' figures over the blocks alone):
 
 | Set | Input | PTA | zpaq -m5 | xz -9e | zstd -19 |
 |---|---|---|---|---|---|
-| 45 textures, used for tuning | 41,244,776 | **20,816,294** | 28,994,097 | 31,020,292 | 32,355,943 |
-| 30 textures, not used for tuning | 28,661,624 | **14,700,739** | 21,434,918 | 23,439,920 | 24,632,286 |
+| 45 textures, used for tuning | 41,244,776 | **20,816,294** | 28,994,422 | 31,020,292 | 32,355,943 |
+| 30 textures, not used for tuning | 28,661,624 | **14,700,739** | 21,435,195 | 23,439,920 | 24,632,286 |
 
 On CC0 textures of other encoders (Compressonator, etc2comp, Basis Universal;
 48 files, sharing images with the sets above) PTA's output was about 19%
 smaller than zpaq -m5's. No textures of games were measured. One file of
 repetitive data came out 19% larger than with zpaq -m5. A 699,064-byte ETC2
-RGB texture with mips took 8.8 s to compress and 4.4 s to extract on one
-thread (load 18 on 64 threads).
+RGB texture with mips took 8.2 s to compress and 4.1 s to extract on one
+thread (load 9 on 64 threads).
 
 ### Speed
 
 PTA is slow. The 12 CC0 BC7 DDS files above (21 MB), one at a time on one
-thread, whole-set wall times (Xeon E5-2697A v4, AVX2, shared, load 18 to 26):
+thread, whole-set wall times (Xeon E5-2697A v4, AVX2, shared, load 9 to 11):
 
 | | PTA | zpaq -m5 | xz -9e | 7-Zip -mx9 | zstd -19 |
 |---|---|---|---|---|---|
-| compress | 111 s | 105 s | 7.6 s | 5.3 s | **4.5 s** |
-| extract | 57 s | 106 s | 0.65 s | 0.72 s | **0.13 s** |
+| compress | 110 s | 92 s | 7.2 s | 4.7 s | **4.5 s** |
+| extract | 56 s | 95 s | 0.66 s | 0.71 s | **0.14 s** |
 
-PTA's compress time includes decoding again to verify. It takes about zpaq
--m5's time to compress and half of it to extract; the others are many times
-faster. Per CPU second on the first set (44 MB) it extracted 0.52 MB
-(10^6 bytes) and compressed 0.26; with `-th 4` that took 45 s and 22 s (load
-20 to 26). One 2048x2048 BC7 texture with mips took 20 s and 10 s on one
-thread, 4.9 s and 2.5 s on four (load 23). A CPU without AVX2 is slower.
+PTA's compress time includes decoding again to verify. It took 1.2 times zpaq
+-m5's time to compress and 0.6 times to extract; the others are many times
+faster. On one thread, on the first set (44 MB), it compressed 0.27 MB
+(10^6 bytes) a second and extracted 0.54; with `-th 4` the set took 43 s and
+25 s (load 9 to 15). One 2048x2048 BC7 texture with mips took 19 s and 9 s on
+one thread, 4.8 s and 2.4 s on four. A CPU without AVX2 is slower.
 
 ## Safe by design
 
@@ -169,12 +169,12 @@ and it does not authenticate them. Power loss was not tested.
 ## Against archivers
 
 The same 12 DDS files as one archive, 8 threads, everything extracted and
-compared (load 17 to 27). Size, then the time to write / extract:
+compared (load 9 to 11). Size, then the time to write / extract:
 
 | | PTA | zpaq -m5 | tar + xz -9e | 7-Zip -mx9 | tar + zstd -19 |
 |---|---|---|---|---|---|
-| size | **39.37%** | 48.22% | 54.74% | 54.84% | 57.29% |
-| time | 26 / 14 s | 125 / 130 s | 8.3 / 0.6 s | 2.6 / 0.5 s | 5.6 / **0.1 s** |
+| size | **39.37%** | 48.22% | 54.73% | 54.84% | 57.29% |
+| time | 25 / 14 s | 106 / 106 s | 7.3 / 0.6 s | 2.7 / 0.5 s | 5.0 / **0.1 s** |
 
 PTA (one `.pta` per file, no archive around them) is the smallest on this set;
 7-Zip, xz and zstd are several times faster to write and far faster to

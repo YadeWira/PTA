@@ -4,7 +4,7 @@ It follows the family's CLI (the same commands, switches, output rules and
 exit codes).
 
 ```
-pta a [options] FILE...     compress:  tex.dds / .ktx / .ktx2 -> tex.pta
+pta a [options] FILE...     compress:  tex.dds / .ktx / .ktx2 / .pkm -> tex.pta
 pta x [options] FILE...     extract:   tex.pta -> tex.dds (the original's extension)
 pta list FILE...            textures, original and stored size, hash
 pta t FILE...               extract and verify in memory, write nothing
@@ -21,15 +21,15 @@ pta --help, -h              the commands and switches
 | `--raw=WxH[,mips]` | `a`, `info`, `report`, `bench`: each input is one headerless texture of that geometry (mips: 1) |
 | `--index=FILE.csv` | the same commands, one input: a header line, then `width,height,mips,offset,name` rows; contiguous from 0, covering the file. Names are not stored |
 | `--format=NAME` | the block format of `--raw` and `--index`, one for all the textures: `bc1` to `bc5`, `bc6h` (unsigned), `bc6hs` (signed), `bc7`, `etc1`, `etc2rgb`, `etc2rgba1`, `etc2rgba`, `eacr11`, `eacr11s` (signed), `eacrg11` or `eacrg11s` (bc7) |
-| `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
-| `--output-dir=DIR` | output directory |
-| `-f`, `--force` | replace an existing output, only with something that verified; never an input |
-| `-th N`, `--threads=N` | threads (default: the processors, up to 8): files first, the largest first, then a file's textures and the segments of large ones. The bytes written do not depend on N |
+| `-o PATH` | `a`, `x`, `report`: output name with one input; a directory if it exists or ends in `/` |
+| `--output-dir=DIR` | `a`, `x`: output directory |
+| `-f`, `--force` | `a`, `x`: replace an existing output, only with something that verified; never an input |
+| `-th N`, `--threads=N` | threads, 1 to 64 (default: the processors, up to 8): files first, the largest first, then a file's textures and the segments of large ones. The bytes written do not depend on N |
 | `--max-output=SIZE` | `x`, `t`, `info`: refuse a declared original above SIZE (`256M`; `K`/`M`/`G`; `0` = no limit) |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` |
 | `--no-verify` | `a`: do not decompress the `.pta` to check it before writing |
-| `--no-sync` | do not wait for each output to reach the disk |
-| `--clean-temps` | delete the temporaries an interrupted run left |
+| `--no-sync` | `a`, `x`, `bench`, `report`: do not wait for each output to reach the disk |
+| `--clean-temps` | `a`, `x`: delete the temporaries an interrupted run left |
 | `-n`, `--dry-run` | `a`, `x`: do everything but write |
 | `-q`, `--quiet` | only errors |
 | `--stats` | `a`, `x`, `t`: where each file's time went |
@@ -95,7 +95,8 @@ gives back the file as it was.
 
 `a`: the input's name with its extension replaced by `.pta`. `x`: the
 `.pta`'s name without `.pta`, with the original's extension (kept in the
-`.pta`). Nothing is written over an existing file without `-f`, and an input
+`.pta` if it is 1 to 15 letters, digits, `_` or `-`; any other is dropped, and
+`x` then adds none). Nothing is written over an existing file without `-f`, and an input
 is never written over.
 
 ## Exit status

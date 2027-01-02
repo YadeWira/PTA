@@ -13,6 +13,7 @@ pta report [FILE]           a bug report and a link to open an issue
 pta bench [FILE...]         time a, a --no-verify and x; with no FILE, on the samples inside the binary
 pta selftest                synthetic samples inside the binary
 pta --version, -V           the build and the system
+pta --help, -h              the commands and switches
 ```
 
 | switch | what it does |
@@ -39,6 +40,9 @@ pta --version, -V           the build and the system
 | `--cpu=PATH` | `plain`, `sse2` (x86-64) or `avx2` (x86-64 with AVX2); default: the best this processor has. The bytes written are the same; `selftest` without it runs every path this processor has |
 | `--` | the rest are files |
 
+`--cpu=PATH` may also come before the command. Warnings and errors go to
+stderr. On Windows `pta` expands `*` and `?` in file names itself.
+
 A switch given to a command it is not for is a usage error (exit 2).
 
 ## info and report
@@ -48,6 +52,27 @@ estimated: ...)`); `--estimate` codes it, which takes about as long as `a
 --no-verify`. A `.pta` given to `info` is extracted and checked. `report`
 codes the file with `a`'s check, or extracts a `.pta`, only up to 64 MB of
 original; above that it gives the structure alone.
+
+## bench and selftest
+
+`bench` prints the system, then for each file the best of `-r` runs of `a`,
+`a --no-verify` and `x`, in ms and MB/s (2^20 bytes) of the original, and
+the write alone, into a folder of its own in the temporary folder, deleted
+afterwards. With no FILE it measures two synthetic textures.
+
+`selftest` compresses and extracts the synthetic samples inside the binary
+(every codec) on each SIMD path the processor has, on one thread, and
+compares each `.pta` byte for byte (size and BLAKE3-128) with the expected
+one. `--cpu=PATH` checks that path alone. Exit 0 only if every check passed.
+
+## report
+
+Versions, the system, the command line with file and folder names replaced,
+and, for FILE, its extension, size, BLAKE3-128, structure and what PTA does
+with it; then a link that opens an issue with the report in it (cut in the
+middle if too long for a link). No texture data, file names or metadata.
+`-o` writes the report to a file; `--with-file` copies FILE beside it as
+`pta-report-NAME`, which goes nowhere unless you attach it.
 
 ## Limits and memory
 
@@ -75,12 +100,23 @@ is never written over.
 
 ## Exit status
 
-0 all went through; 1 a file failed; 2 usage error; 3 a bug in PTA (`bench`
-included). A signal
-ends the process as that signal would, after deleting the temporaries.
+| status | when |
+|---|---|
+| 0 | every file went through |
+| 1 | a file failed (not what the command takes, damaged, not read or written); a `selftest` check failed |
+| 2 | usage error |
+| 3 | a bug in PTA (`bench` included): `pta report FILE`, then open an issue |
+| 130, 143, 129, 141 | ended by SIGINT, SIGTERM, SIGHUP or SIGPIPE, after deleting the temporaries (on Windows `STATUS_CONTROL_C_EXIT`) |
 
 ## Writing
 
 Each output is written to a temporary in the same folder, flushed to the
 disk, then given its name without replacing anything (unless `-f`), and the
-folder flushed.
+folder flushed. With flushing on, `a` and `x` do each write on a thread of
+its own beside the next file's work; the lines still come out in the order of
+the inputs.
+
+A run killed without a chance to clean up (`kill -9`, a crash, a power cut)
+may leave a `.pta-tmp-PID-N` file. The next run that writes in that folder
+names it, and `--clean-temps` deletes it if it is over an hour old and its
+process is gone.

@@ -9,7 +9,8 @@ ETC2 and EAC.
 `pas/ptamodel.pas` (with `pas/ptamtab.inc`) is the normative text; this file
 explains it. Coder and decoder are one code path. Integers only, no library
 calls, no 64-bit division. Nothing in the stream depends on the build, the
-CPU, the code path or the number of threads. The codec is not frozen
+CPU, the code path or the number of threads. What 0.1.0
+publishes is read by every later release: a different model is a new codec
 ([STABILITY.md](STABILITY.md)).
 
 The structure follows a prototype by a team member ("b7": context mixing over

@@ -360,7 +360,7 @@ begin
     else if a = '--no-verify' then noVerify := True
     else if Copy(a, 1, 9) = '--format=' then begin
       if not ParseFormat(Copy(a, 10, MaxInt), blockFormat) then
-        UsageError('--format: not a format name (pta help lists them): "' + Copy(a, 10, MaxInt) + '"');
+        UsageError('--format: not a format name (pta --help lists them): "' + Copy(a, 10, MaxInt) + '"');
     end else if Copy(a, 1, 6) = '--raw=' then begin
       if rawInput.kind <> riNone then UsageError('one --raw or --index');
       if not ParseRawSpec(Copy(a, 7, MaxInt), rawInput.geom) then

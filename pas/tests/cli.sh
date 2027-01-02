@@ -5,6 +5,7 @@
 # `ulimit -v` and runs on Linux only.
 set -u
 PTA=$(realpath "${PTA:-build/pta}")
+COMPAT=$(cd "$(dirname "$0")" && pwd)/compat
 D=$(mktemp -d "${TMPDIR:-/tmp}/pta-cli.XXXXXX")
 trap 'rm -rf "$D"' EXIT
 cd "$D"
@@ -224,6 +225,18 @@ fi
 
 run 0 'bench' bench zero.dds zero.pta -r 1
 run 0 'selftest' selftest
+# .pta files a release wrote (compat/VERSION/NAME.pta beside its original,
+# NAME.EXT) are read by every later one (doc/STABILITY.md). Never remade.
+n=0
+for p in "$COMPAT"/*/*.pta; do
+  for o in "${p%.pta}".*; do [ "$o" = "$p" ] || break; done
+  rm -f compat.out
+  run 0 "compat: x ${p#"$COMPAT"/}" x -o compat.out "$p"
+  cmp -s compat.out "$o"; ok $? "compat: ${p#"$COMPAT"/} gives its original"
+  n=$((n+1))
+done
+[ $n -ge 7 ]; ok $? "compat: the files are there ($n)"
+
 PTA_TEST_CRASH=range "$PTA" a -f zero.dds > out.txt 2> err.txt; [ $? = 3 ]; ok $? 'a bug exits 3'
 [ -z "$(ls -A | grep pta-tmp)" ]; ok $? 'no temporaries left'
 

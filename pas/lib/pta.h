@@ -105,7 +105,7 @@ typedef struct {
   uint32_t mips;        /* levels, at least 1 */
 } pta_texture;
 
-/* "pta 0.0.1" */
+/* "pta 0.1.0" */
 const char *PTA_CALL pta_version(void);
 
 /* The bytes of block data of a texture, all levels; 0 for a bad geometry or

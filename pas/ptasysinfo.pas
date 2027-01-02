@@ -15,7 +15,7 @@ type
   TCpuPath = (cpPlain, cpSse2, cpAvx2);
 
 const
-  PTA_VERSION = '0.0.1';
+  PTA_VERSION = '0.1.0';
   CPU_PATH_NAMES: array[TCpuPath] of string = ('plain', 'sse2', 'avx2');
   ISSUES_URL = 'https://github.com/YadeWira/PTA/issues';
 

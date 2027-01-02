@@ -1,22 +1,26 @@
 # PTA
 
 **packTexture Algorithm**: lossless recompression of **GPU block-compressed
-texture** files (BC1 to BC7, ETC1, ETC2 and EAC), in FreePascal, with a little x86-64 assembly; no
-libraries.
+texture** files (BC1 to BC7, ETC1, ETC2 and EAC), in FreePascal, with a little
+x86-64 assembly; no libraries. A new codec and format of its own.
 
 | Component | Status |
 |---|---|
-| CI | [![CI](https://github.com/YadeWira/PTA/actions/workflows/ci.yml/badge.svg)](https://github.com/YadeWira/PTA/actions/workflows/ci.yml) (Linux x64, x86 and ARM64, macOS ARM64, Windows x64 and x86) |
-| Latest release | none yet (in development) |
+| CI | [![CI][ciBadge]][ciLink] |
+| Latest release | [![Release][relBadge]][relLink] |
 
-    pta a tex.dds     # -> tex.pta, 54% to 84% smaller on the sets below
-    pta x tex.pta     # -> tex.dds, the same file byte for byte
+```sh
+pta a tex.dds     # -> tex.pta, 49% to 84% smaller on the sets below
+pta x tex.pta     # -> tex.dds, the same file byte for byte
+```
 
-The original comes back byte for byte, or nothing is written: compressing
-decompresses and compares before writing, extracting checks the size and the
-BLAKE3-128.
+The original comes back **byte for byte**, and nothing is written under an
+output's name unless it verified: compressing decompresses the result and
+compares it with the input before writing, and extracting checks the size and
+the BLAKE3-128 stored in the `.pta`.
 
-The formats may change until they freeze ([doc/STABILITY.md](doc/STABILITY.md)).
+The formats are not frozen yet, but every release reads what 0.1.0 and later
+releases write ([doc/STABILITY.md](doc/STABILITY.md)).
 
 PTA belongs to a family of recompressors that share that rule: the original
 comes back byte for byte, and nothing is written unless it verified.
@@ -41,34 +45,39 @@ comes back byte for byte, and nothing is written unless it verified.
 
 ## What it handles
 
-- DDS with BC1 to BC7 blocks, BC6H unsigned and signed: 2D, arrays, cube
-  maps, mip chains; named by a DX10 header or, for BC1 to BC5, by the old
+- **BC1 to BC7** (BC6H unsigned and signed) in DDS: 2D, arrays, cube maps,
+  mip chains; named by a DX10 header or, for BC1 to BC5, by the old
   `DXT1`..`DXT5`, `ATI1`, `ATI2`, `BC4U`, `BC5U` and signed fourCC.
-- KTX 1 and KTX 2 (no supercompression) with the same blocks and shapes.
-- KTX 1, KTX 2 and PKM with ETC1, ETC2 (RGB, RGBA1, RGBA) or EAC (R11 and
-  RG11, unsigned and signed) blocks.
-- Headerless block data, when its geometry is given (`--raw`, `--index`,
+- **The same in KTX 1 and KTX 2** (no supercompression).
+- **ETC1, ETC2** (RGB, RGBA1, RGBA) **and EAC** (R11 and RG11, unsigned and
+  signed) in KTX 1, KTX 2 and PKM.
+- **Headerless block data**, when its geometry is given (`--raw`, `--index`,
   `--format`).
 
-Anything else (ASTC, PVRTC, ...) is stored as it is, and `pta a` says why.
+Anything else (ASTC, PVRTC, ...) goes through as it is, and `pta a` says why
+([details](doc/CLI.md#inputs)).
 
 ## Install
 
-There is no release yet: build from source (below). CI builds and tests Linux x64,
-x86 and ARM64, macOS ARM64 and Windows x64 and x86, and checks that they
-write the same bytes. On 32 bits a large file may not fit in the address
-space (pta says it is out of memory).
+Download the command for your platform from the [latest release][relLink]:
+Linux (x86-64, x86, arm64; glibc 2.34 or later), macOS (Apple silicon, not
+signed) or Windows (x64, x86). CI builds and tests each of the six and checks
+that they write the same bytes. On 32 bits a file of several hundred MiB may
+not fit in the address space (pta says it is out of memory).
 
-    pta a *.dds --output-dir=packed
-    pta a --raw=1024x1024,11 texture.bc7
-    pta x packed/*.pta --output-dir=back
+```sh
+pta a *.dds --output-dir=packed          # compress many
+pta x packed/*.pta --output-dir=back     # and back
+pta a --raw=1024x1024,11 texture.bc7     # headerless blocks
+```
 
-All commands and switches: [doc/CLI.md](doc/CLI.md).
+The command's manual is [doc/CLI.md](doc/CLI.md).
 
 ## Against other compressors
 
-Each compressor's whole output against its input, one file at a time, PTA
-0.0.1 (development), December 2026.
+Each compressor's whole output against its input, one file at a time. PTA's
+sizes are 0.1.0's, measured again in January 2027; the other compressors' are
+from December 2026.
 
 | Set (BC7) | Input | PTA | zpaq -m5 | xz -9e | 7-Zip -mx9 | zstd -19 |
 |---|---|---|---|---|---|---|
@@ -85,18 +94,18 @@ not published):
 
 | Set | Input | PTA | zpaq -m5 | xz -9e |
 |---|---|---|---|---|
-| CC0, BC1 | 10,573,248 | **3,298,568** | 3,885,886 | 4,424,044 |
-| CC0, BC2 | 18,525,056 | **3,857,577** | 4,984,089 | 5,765,116 |
-| CC0, BC3 | 22,282,464 | **3,531,718** | 4,458,225 | 5,126,668 |
-| CC0, BC4 | 11,359,680 | **3,306,930** | 4,129,783 | 4,599,940 |
-| CC0, BC5 | 19,573,632 | **7,681,204** | 9,862,063 | 9,368,348 |
+| CC0, BC1 | 10,573,248 | **3,281,478** | 3,885,886 | 4,424,044 |
+| CC0, BC2 | 18,525,056 | **3,850,598** | 4,984,089 | 5,765,116 |
+| CC0, BC3 | 22,282,464 | **3,513,212** | 4,458,225 | 5,126,668 |
+| CC0, BC4 | 11,359,680 | **3,243,965** | 4,129,783 | 4,599,940 |
+| CC0, BC5 | 19,573,632 | **7,653,809** | 9,862,063 | 9,368,348 |
 | game B, BC1, 146 textures | 24,253,368 | **11,073,427** | 14,227,149 | 16,059,672 |
 | game B, BC2, 85 textures | 24,897,344 | **4,150,983** | 4,854,506 | 5,255,304 |
 | game B, BC3, 121 textures | 24,011,776 | **6,693,949** | 9,458,340 | 10,894,184 |
 
 PTA's output was 14% to 29% smaller than zpaq -m5's on these. The BC1 to BC5
 model was tuned on another split of the game textures and on textures made
-here; it was not tuned on the sets above. Its speed has not been measured.
+here; it was not tuned on the sets above.
 
 BC6H (unsigned, six CC0 HDRI DDS textures of one encoder that were not used
 for tuning): input 3,496,216, PTA **2,140,872**, zpaq -m5 2,999,136, xz -9e
@@ -122,58 +131,98 @@ repetitive data came out 19% larger than with zpaq -m5. A 699,064-byte ETC2
 RGB texture with mips took 8.8 s to compress and 4.4 s to extract on one
 thread (load 18 on 64 threads).
 
-PTA is slow: on the first set, about 0.53 MB (10^6 bytes) per CPU second to
-extract and 0.27 to compress (which decodes again to verify). With `-th 4` it
-took 43 s to compress and 22 s to extract (Xeon E5-2697A v4, AVX2, shared,
-load 11 to 14). Threads share the textures and, in large ones, their stripes:
-one 2048x2048 BC7 texture took 8.7 s and 4.3 s with 4 threads, 34 s and 17 s with
-one. A CPU without AVX2 is slower. The speed of the others was not compared.
+### Speed
+
+PTA is slow. The 12 CC0 BC7 DDS files above (21 MB), one at a time on one
+thread, whole-set wall times (Xeon E5-2697A v4, AVX2, shared, load 18 to 26):
+
+| | PTA | zpaq -m5 | xz -9e | 7-Zip -mx9 | zstd -19 |
+|---|---|---|---|---|---|
+| compress | 111 s | 105 s | 7.6 s | 5.3 s | **4.5 s** |
+| extract | 57 s | 106 s | 0.65 s | 0.72 s | **0.13 s** |
+
+PTA's compress time includes decoding again to verify. It takes about zpaq
+-m5's time to compress and half of it to extract; the others are many times
+faster. Per CPU second on the first set (44 MB) it extracted 0.52 MB
+(10^6 bytes) and compressed 0.26; with `-th 4` that took 45 s and 22 s (load
+20 to 26). One 2048x2048 BC7 texture with mips took 20 s and 10 s on one
+thread, 4.9 s and 2.5 s on four (load 23). A CPU without AVX2 is slower.
 
 ## Safe by design
 
-| What | PTA |
-|---|---|
-| Result checked before it is written | yes, decoded and compared (unless `--no-verify`) |
-| Size and hash checked on extracting | yes, BLAKE3-128 of the original |
-| Existing files | never replaced without `-f`; an input never |
-| Writing | a temporary, flushed, then renamed |
-| Damaged `.pta` files | 300 random mutants of a striped texture: each exit 0 or 1 |
-| Out of memory | exit 1 with a message; `PTA_E_MEMORY` in the library |
+| | PTA | xz 5.8.3 | zstd 1.5.7 | 7-Zip 25.01 | zpaq 7.15 |
+|---|---|---|---|---|---|
+| 300 single-bit flips in the compressed file: success reported without the file back | **0** | 0 | 0 | 0 | 1 |
+| stored check of the original | BLAKE3-128 | CRC64 | 32 bits of XXH64 | CRC32 | SHA-1 |
+| output decoded and compared before it is written, by default | **yes** | no | no | no | no |
+| disk full: a truncated file left under the output's name | **no** | no | yes | yes | yes (and exit 0) |
+| forced overwrite of a symbolic link: writes into its target | **no** | no | no | no | yes |
 
-It does not repair damaged files, and it does not authenticate them. Disk
-full and power loss were not tested.
+One 512x512 BC7 texture with mips, compressed by each; the disk-full and link
+tests used a 200 KB file that does not compress. Without `-f`, `pta` refuses
+any existing name, a link included, and it never writes over an input. Each
+output goes to a temporary in the same folder, is flushed to the disk and only
+then takes its name; Ctrl-C deletes the temporary. Out of memory is a message
+and exit 1 (`PTA_E_MEMORY` in the library). It does not repair damaged files,
+and it does not authenticate them. Power loss was not tested.
 
 ## Against archivers
 
-Not measured yet.
+The same 12 DDS files as one archive, 8 threads, everything extracted and
+compared (load 17 to 27). Size, then the time to write / extract:
+
+| | PTA | zpaq -m5 | tar + xz -9e | 7-Zip -mx9 | tar + zstd -19 |
+|---|---|---|---|---|---|
+| size | **39.37%** | 48.22% | 54.74% | 54.84% | 57.29% |
+| time | 26 / 14 s | 125 / 130 s | 8.3 / 0.6 s | 2.6 / 0.5 s | 5.6 / **0.1 s** |
+
+PTA (one `.pta` per file, no archive around them) is the smallest on this set;
+7-Zip, xz and zstd are several times faster to write and far faster to
+extract.
 
 ## In 7-Zip and zpaq-std
 
-No plugins yet. For programs there is a C library, `pta.so` / `pta.dll`
-([doc/LIBRARY.md](doc/LIBRARY.md)).
+**There is no 7-Zip or zpaq-std plugin in this release.** For programs there
+is a C library, `pta.so` / `pta.dll` / `pta.dylib`, in the release's `lib`
+archives ([doc/LIBRARY.md](doc/LIBRARY.md)).
 
 ## Reporting a bug
 
-`pta report FILE -o report.txt` writes the versions, the system and the
-file's size, hash and texture geometry, with a link to open an issue. It holds
-no texture data, file names or metadata.
+```sh
+pta report tex.dds -o report.txt   # what happened, on which machine
+```
+
+It writes a plain-text report (PTA's build, the system, the command line, and
+the file's size, hash and texture geometry, but no texture data, file names or
+metadata) and prints a link that opens a [new issue][issues] with it filled
+in. `--with-file` puts a copy of the file beside it, to attach if you choose
+to ([doc/CLI.md](doc/CLI.md#report)).
 
 ## More
 
-[doc/CODEC.md](doc/CODEC.md) (the model), [doc/FORMAT.md](doc/FORMAT.md) (the
-`.pta` container), [doc/STABILITY.md](doc/STABILITY.md).
+The codecs are in [doc/CODEC.md](doc/CODEC.md), the file format in
+[doc/FORMAT.md](doc/FORMAT.md), the library in
+[doc/LIBRARY.md](doc/LIBRARY.md), what does not change in
+[doc/STABILITY.md](doc/STABILITY.md).
 
 ## Building
 
-FreePascal 3.2.2 (a C compiler only for the library's test):
+FreePascal 3.2.4 (the releases' compiler on Linux and Windows;
+`scripts/fpc.sh` installs it on Linux, and 3.2.2 also builds PTA), and a C
+compiler only for the library's test:
 
-    ./build.sh                       # build/pta and build/tests
-    build/tests/test_model && build/tests/test_format && build/tests/test_wrap
-    build/tests/test_blake3 pas/tests/kat.txt
-    PTA=build/pta pas/tests/cli.sh
-    sh pas/lib/build.sh build/lib    # pta.so
-    FPC="fpc -Twin64 -Px86_64" sh pas/lib/build.sh build/win64    # pta.dll, from Linux
+```sh
+./build.sh                  # build/pta and build/tests
+sh .github/test.sh          # every test, as CI runs them
+sh pas/lib/build.sh build/lib    # the library
+```
 
 ## License
 
 MIT; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+[ciBadge]: https://github.com/YadeWira/PTA/actions/workflows/ci.yml/badge.svg "Continuous Integration"
+[ciLink]: https://github.com/YadeWira/PTA/actions/workflows/ci.yml
+[relBadge]: https://img.shields.io/github/v/release/YadeWira/PTA "Latest release"
+[relLink]: https://github.com/YadeWira/PTA/releases/latest
+[issues]: https://github.com/YadeWira/PTA/issues

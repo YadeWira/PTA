@@ -1,7 +1,8 @@
 # A release's files: the pta command and libpta for the family's six
 # platforms, built and checked by .github/test.sh, packed by tools/pack.sh
 # and uploaded to the GitHub release of the tag (made if it is not there),
-# with SHA256SUMS. No 7-Zip or zpaq-std plugin yet. (Adapted from PZA's.)
+# with SHA256SUMS; the release's text is doc/releases/<tag>.md. No 7-Zip or
+# zpaq-std plugin yet. (Adapted from PZA's.)
 #
 # A tag v* runs it. By hand: with a tag that exists, the same for it; with
 # no tag, a rehearsal on the branch, which publishes nothing.
@@ -82,6 +83,7 @@ jobs:
           V=$(build/ci/pta --version | tr -d '\r' | sed -n '1s/^pta:* *//p')
           [ -n "$V" ] || { echo "no version" >&2; exit 1; }
           if [ "$REHEARSAL" != true ] && [ "$TAG" != "v$V" ]; then echo "the tag is $TAG, the binary $V" >&2; exit 1; fi
+          [ -f "doc/releases/v$V.md" ] || { echo "no doc/releases/v$V.md" >&2; exit 1; }
           sh tools/pack.sh "$V" ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
         with:
@@ -117,6 +119,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           pattern: rel-*
@@ -126,7 +131,7 @@ jobs:
         run: |
           gh release view "$TAG" > /dev/null 2>&1 \
             || gh release create "$TAG" --verify-tag --title "PTA ${TAG#v}" \
-                 --notes "PTA ${TAG#v}. The formats are not frozen before 0.9.0: every later release reads what this one writes, but a file a later release writes may not open in this one (doc/STABILITY.md). No 7-Zip or zpaq-std plugin yet. The Linux builds need glibc 2.34 or later."
+                 --notes-file "doc/releases/$TAG.md"
           gh release upload "$TAG" dist/* --clobber
           mkdir all
           gh release download "$TAG" --dir all --pattern 'pta-*'

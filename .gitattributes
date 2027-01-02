@@ -2,3 +2,4 @@
 # Windows took a small one for text and changed its bytes
 * text=auto eol=lf
 pas/tests/vectors/** binary
+pas/tests/compat/** binary

@@ -1,6 +1,7 @@
 # The `.pta` container, format 1
 
-Little endian. Not frozen before 0.9.0.
+Little endian. Not frozen before 0.9.0; what 0.1.0 writes is read by every
+later release ([STABILITY.md](STABILITY.md)).
 
 | offset | size | field |
 |---|---|---|

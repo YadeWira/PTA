@@ -22,7 +22,8 @@ into segments, Windows 10 x64 (a job's memory limit). What cannot be ruled out: 
 host's own threads taking the last memory between a check and the runtime's
 use of it.
 
-The largest original is 2047 MiB.
+The largest original is 2047 MiB; in a 32-bit program, much less fits in
+the address space, and the call then returns `PTA_E_MEMORY`.
 
 Compressing and extracting run at the same speed (context mixing). Threads
 share the textures and the segments of large ones ([CODEC.md](CODEC.md)); each

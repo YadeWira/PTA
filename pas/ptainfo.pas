@@ -377,7 +377,7 @@ begin
     if note = '' then note := 'it would not be smaller';
     line := 'stored as it is: ' + note;
   end else
-    line := 'compressed to ' + HumanSize(Length(pta)) + ' (' + DotNumber(100 * Length(pta) / Length(d), 2) + '%)';
+    line := 'compressed to ' + HumanSize(Length(pta)) + ' (' + DotNumber(100 * Int64(Length(pta)) / Length(d), 2) + '%)';
 end;
 
 function DescribeFile(const name, ext: string; const d: TBytes; const raw: TRawInput; maxOutput: QWord;

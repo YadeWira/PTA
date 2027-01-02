@@ -52,7 +52,10 @@ original; above that it gives the structure alone.
 ## Limits and memory
 
 The largest original is 2047 MiB. Running out of memory is a message and
-exit 1; with little memory fewer threads are used.
+exit 1; with little memory fewer threads are used. A 32-bit pta has only
+its 2 to 4 GiB of address space for the file, the result and the copy that
+verifies it: a file of several hundred MiB may already not fit (a stored
+900 MiB file did on Linux x86, 1500 MiB did not).
 
 ## Inputs
 

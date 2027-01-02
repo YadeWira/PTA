@@ -154,7 +154,7 @@ begin
         end;
       end;
       Write(ExtractFileName(files[k]), ': ', Length(back), ' B -> ', Length(pta), ' B');
-      if Length(back) > 0 then Write(' (', DotNumber(100 * Length(pta) / Length(back), 2), '%)');
+      if Length(back) > 0 then Write(' (', DotNumber(100 * Int64(Length(pta)) / Length(back), 2), '%)');
       Writeln;
       if not isPda then begin
         Writeln('  a              ', Ms(best), '  ', Rate(Length(back), best), '  (', StageText(stBest), ')');

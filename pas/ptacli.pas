@@ -782,7 +782,7 @@ begin
   JobNode.Num('original_size', origLen);
   JobNode.Num('pta_size', Length(pta));
   { an empty file is taken too: no ratio then }
-  if origLen > 0 then JobNode.Fixed('ratio_percent', 100 * Length(pta) / origLen);
+  if origLen > 0 then JobNode.Fixed('ratio_percent', 100 * Int64(Length(pta)) / origLen);
   JobNode.Bool('stored', StoredNote(pta) <> '');
   if not quiet then
     Say(f + ' -> ' + path + '  ' + Human(origLen) + ' -> ' + Human(Length(pta)) +
@@ -1035,8 +1035,8 @@ begin
   JobNode.Num('pta_size', Length(d));
   ratio := '';
   if c.origSize > 0 then begin
-    JobNode.Fixed('ratio_percent', 100 * Length(d) / c.origSize);
-    ratio := ' (' + DotNumber(100 * Length(d) / c.origSize, 2) + '%)';
+    JobNode.Fixed('ratio_percent', 100 * Int64(Length(d)) / c.origSize);
+    ratio := ' (' + DotNumber(100 * Int64(Length(d)) / c.origSize, 2) + '%)';
   end;
   JobNode.Bool('stored', c.stored);
   JobNode.Num('textures', n);

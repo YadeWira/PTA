@@ -9,3 +9,5 @@ build/
 *.ktx
 *.ktx2
 !pas/tests/vectors/*.bc7
+hash.txt
+dist/

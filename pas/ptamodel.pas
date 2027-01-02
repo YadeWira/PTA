@@ -2052,9 +2052,9 @@ begin
       x^.pr[6][c] := m;
       acc := 0;
       if x^.cl <> 0 then acc := acc + LongInt((x^.left shr (8 * c)) and 255);
-      if x^.cl <> 0 then acc := acc - PLongInt(PByte(x) + 368)[c];
+      if x^.cl <> 0 then acc := acc - x^.mpl[c];
       if x^.ct <> 0 then acc := acc + LongInt((x^.top shr (8 * c)) and 255);
-      if x^.ct <> 0 then acc := acc - PLongInt(PByte(x) + 384)[c];
+      if x^.ct <> 0 then acc := acc - x^.mpt[c];
       x^.pr[7][c] := iclamp(m + (acc * x^.scale) div 256, 0, 255);
       x^.f[0][c] := w1 - m;
       x^.f[1][c] := n1 - m;

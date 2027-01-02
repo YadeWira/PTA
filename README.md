@@ -6,7 +6,7 @@ libraries.
 
 | Component | Status |
 |---|---|
-| CI | [![CI](https://github.com/YadeWira/PTA/actions/workflows/ci.yml/badge.svg)](https://github.com/YadeWira/PTA/actions/workflows/ci.yml) (Linux x64 and ARM64) |
+| CI | [![CI](https://github.com/YadeWira/PTA/actions/workflows/ci.yml/badge.svg)](https://github.com/YadeWira/PTA/actions/workflows/ci.yml) (Linux x64, x86 and ARM64, macOS ARM64, Windows x64 and x86) |
 | Latest release | none yet (in development) |
 
     pta a tex.dds     # -> tex.pta, 54% to 84% smaller on the sets below
@@ -54,9 +54,10 @@ Anything else (ASTC, PVRTC, ...) is stored as it is, and `pta a` says why.
 
 ## Install
 
-There is no release yet: build from source (below). Tested on Linux x86-64
-Windows 7 x64 and, emulated, Linux
-ARM64. macOS support is theoretical: never built or run there.
+There is no release yet: build from source (below). CI builds and tests Linux x64,
+x86 and ARM64, macOS ARM64 and Windows x64 and x86, and checks that they
+write the same bytes. On 32 bits a large file may not fit in the address
+space (pta says it is out of memory).
 
     pta a *.dds --output-dir=packed
     pta a --raw=1024x1024,11 texture.bc7

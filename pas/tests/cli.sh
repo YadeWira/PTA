@@ -1,15 +1,20 @@
 #!/bin/bash
 # The command line's checks: commands, names, exit codes, refusals, damage,
 # threads. Synthetic files only. PTA=path/to/pta pas/tests/cli.sh
+# Linux, macOS, and Windows under Git Bash. The little-memory part needs
+# `ulimit -v` and runs on Linux only.
 set -u
 PTA=$(realpath "${PTA:-build/pta}")
 D=$(mktemp -d "${TMPDIR:-/tmp}/pta-cli.XXXXXX")
 trap 'rm -rf "$D"' EXIT
 cd "$D"
 fails=0; checks=0
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; *) WINDOWS= ;; esac
 ok() { checks=$((checks+1)); [ "$1" = 0 ] || { fails=$((fails+1)); echo "FAIL: $2"; }; }
 # run WANTED_EXIT description args...
 run() { local want=$1 what=$2; shift 2; "$PTA" "$@" > out.txt 2> err.txt; local got=$?
+  # Windows ends lines with CR LF
+  if [ -n "$WINDOWS" ]; then sed -i 's/\r$//' out.txt err.txt; fi
   [ "$got" = "$want" ]; ok $? "$what (exit $got, wanted $want: $(head -c 300 err.txt))"; }
 
 python3 - <<'PY'
@@ -175,7 +180,7 @@ done
 
 # info codes only with --estimate; its size, and report's, is the .pta's
 run 0 'a for sizes' a -f zero.dds
-size=$(stat -c %s zero.pta)
+size=$(($(wc -c < zero.pta)))
 run 0 'info no estimate' info zero.dds
 grep -q 'not estimated' out.txt && ! grep -q pta_size out.txt; ok $? 'info does not code without --estimate'
 run 0 'info estimate' info --estimate zero.dds
@@ -192,7 +197,18 @@ grep -q '2047 MiB' err.txt; ok $? '2 GiB says the limit'
 [ ! -e big.pta ]; ok $? 'nothing written over the limit'
 rm -f big.bin
 
-# little memory: exit 0, or 1 with a message; never a silent end (217) or a crash
+# a stored file past 2^31 / 100 bytes: the ratio must not overflow on 32 bits
+truncate -s 24M mid.bin
+for c in 'a -f' 'info --estimate' 'bench -r 1'; do run 0 "24 MB: $c" $c mid.bin; done
+run 0 '24 MB: list' list mid.pta
+run 0 '24 MB: x' x -f mid.pta --output-dir=x
+cmp -s mid.bin x/mid.bin; ok $? '24 MB comes back'
+rm -f mid.bin mid.pta x/mid.bin
+
+# little memory: exit 0, or 1 with a message; never a silent end (217) or a
+# crash. Linux only: macOS refuses `ulimit -v`, and Windows has none
+# (libpta is checked there by pas/lib/low_memory_win.c)
+if [ "$(uname -s)" = Linux ]; then
 for i in 1 2 3 4; do cp zero.dds m$i.dds; done
 for v in 6000 9000 12000 14000 16000 20000 30000 46000 90000 200000; do
   for a in 'a -f -th 8 m1.dds' 'a -f -th 8 m1.dds m2.dds m3.dds m4.dds' 'x -f -th 8 zero.pta -o m.out'; do
@@ -202,6 +218,9 @@ for v in 6000 9000 12000 14000 16000 20000 30000 46000 90000 200000; do
     ok $? "ulimit -v $v: $a (exit $got: $(head -c 200 err.txt))"
   done
 done
+else
+  echo "cli: little-memory checks skipped (they need Linux's ulimit -v)"
+fi
 
 run 0 'bench' bench zero.dds zero.pta -r 1
 run 0 'selftest' selftest

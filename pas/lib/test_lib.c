@@ -184,6 +184,58 @@ static void low_memory(void) {
         }
   free(d);
 }
+
+/* a "Vm...:" line of /proc/self/status, in bytes; 0 if not there */
+static uint64_t vm_bytes(const char *key) {
+  FILE *f = fopen("/proc/self/status", "r");
+  if (!f) return 0;
+  char line[256];
+  unsigned long long kb = 0;
+  while (fgets(line, sizeof line, f))
+    if (!strncmp(line, key, strlen(key))) sscanf(line + strlen(key), "%llu", &kb);
+  fclose(f);
+  return kb * 1024;
+}
+
+/* compressing takes no more than pta_memory says. The data: a little of it
+   random and the rest the same, so that the .pta is a few KiB, small enough
+   to be placed beside a workspace in the runtime's heap (0.0.1 then took a
+   second workspace to verify). In a child, where nothing has run before; not
+   checked where the peak cannot be reset */
+static void memory_figure(void) {
+  pta_texture t = {PTA_BC3, 1024, 512, 1};
+  size_t n = pta_data_size(&t);
+  unsigned char *d = blocks(n);
+  uint32_t x = 2463534242u;
+  for (size_t i = 0; i < n / 500; i++) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    d[i] = (unsigned char)(x >> 11);
+  }
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    uint64_t figure = pta_memory(&t, 1, 0, 1, 1);
+    FILE *f = fopen("/proc/self/clear_refs", "w");
+    if (!f || fputs("5", f) < 0 || fclose(f)) _exit(0);
+    uint64_t before = vm_bytes("VmRSS:");
+    void *z = NULL;
+    size_t zn = 0;
+    if (pta_compress(&t, d, n, &z, &zn, 0, 1) != PTA_OK) _exit(3);
+    uint64_t peak = vm_bytes("VmHWM:");
+    /* 2 MiB for code and stack pages first touched here */
+    if (before && peak > before + figure + zn + (2 << 20)) {
+      printf("  peak %llu bytes, pta_memory %llu\n", (unsigned long long)(peak - before - zn),
+             (unsigned long long)figure);
+      fflush(stdout);
+      _exit(4);
+    }
+    _exit(0);
+  }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "compress takes no more than pta_memory says");
+  free(d);
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -374,6 +426,7 @@ int main(int argc, char **argv) {
   check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "pta_memory with no memory is 0");
   if (!WIFEXITED(status) || WEXITSTATUS(status)) printf("  child status %x\n", status);
   low_memory();
+  memory_figure();
 #endif
   free(d);
   free(md);

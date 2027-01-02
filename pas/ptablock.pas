@@ -75,10 +75,14 @@ function PtaModelEncode(const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
 function PtaModelDecode(codec: Byte; const g: TPtaGeom; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstLen: SizeUInt): TPtaModelStatus;
 
+{ A workspace comes from the system, not from the heap, and goes back to it
+  when freed. }
+function PtaWorkspaceNew(size: QWord): Pointer;     { nil when not to be had }
+procedure PtaWorkspaceFree(ws: Pointer);            { nil: nothing }
+
 { One segment, with a workspace the caller took (PtaWorkspaceNew of at least
   PtaModelSegMemory(g, seg) bytes), so that no memory is asked for while
   coding. src and dst of the blocks: the whole texture. }
-function PtaWorkspaceNew(size: QWord): Pointer;     { nil when not to be had }
 function PtaModelEncodeSegIn(ws: Pointer; const g: TPtaGeom; seg: Integer; src: PByte; srcLen: SizeUInt;
   dst: PByte; dstCap: SizeUInt; out dstLen: SizeUInt): TPtaModelStatus;
 function PtaModelDecodeSegIn(ws: Pointer; codec: Byte; const g: TPtaGeom; seg: Integer; src: PByte;
@@ -90,7 +94,18 @@ var
 
 implementation
 
-uses SysUtils, ptamodel, ptasysinfo;
+uses SysUtils, ptamodel, ptasysinfo{$ifdef unix}, BaseUnix{$endif};
+
+{$ifdef windows}
+function VirtualAlloc(p: Pointer; size: PtrUInt; kind, protect: LongWord): Pointer; stdcall; external 'kernel32' name 'VirtualAlloc';
+function VirtualFree(p: Pointer; size: PtrUInt; kind: LongWord): LongBool; stdcall; external 'kernel32' name 'VirtualFree';
+{$endif}
+
+const
+  { before a workspace its mapping's size, after it room nothing writes (as
+    ptaheap leaves after a block), both kept to a multiple of 16 }
+  WS_HEAD = 16;
+  WS_TAIL = 16;
 
 function PtaGeomValid(const g: TPtaGeom): Boolean;
 var side: LongWord; levels: Integer;
@@ -220,15 +235,37 @@ begin
   Result := pos = codedLen;
 end;
 
+{ Not GetMem: FreePascal's heap gives a large block's chunk back to the
+  system only once all of it is free. A small block placed in the chunk's
+  spare room kept a freed workspace mapped, and the next one was mapped
+  beside it: compressing then took a workspace more than pta_memory says. }
 function PtaWorkspaceNew(size: QWord): Pointer;
+var p: PByte; all: PtrUInt;
 begin
   Result := nil;
-  if size > QWord(High(PtrInt)) then Exit;
-  try
-    GetMem(Result, PtrUInt(size));
-  except
-    on EOutOfMemory do Result := nil;
-  end;
+  if size > QWord(High(PtrInt) - WS_HEAD - WS_TAIL) then Exit;
+  all := PtrUInt(size) + WS_HEAD + WS_TAIL;
+  {$ifdef unix}
+  p := PByte(fpMmap(nil, all, PROT_READ or PROT_WRITE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0));
+  if p = PByte(-1) then Exit;
+  {$else}
+  p := VirtualAlloc(nil, all, $3000 { MEM_COMMIT or MEM_RESERVE }, 4 { PAGE_READWRITE });
+  if p = nil then Exit;
+  {$endif}
+  PPtrUInt(p)^ := all;
+  Result := p + WS_HEAD;
+end;
+
+procedure PtaWorkspaceFree(ws: Pointer);
+var p: PByte;
+begin
+  if ws = nil then Exit;
+  p := PByte(ws) - WS_HEAD;
+  {$ifdef unix}
+  fpMunmap(p, PPtrUInt(p)^);
+  {$else}
+  VirtualFree(p, 0, $8000 { MEM_RELEASE });
+  {$endif}
 end;
 
 function Kernels: LongInt;
@@ -315,7 +352,7 @@ begin
       for k := 0 to 3 do dst[i * 4 + k] := Byte(got shr (8 * k));
     pos := pos + got;
   end;
-  if ws <> nil then FreeMem(ws);
+  PtaWorkspaceFree(ws);
   if Result = msOK then dstLen := pos;
 end;
 
@@ -342,7 +379,7 @@ begin
   except
     on EOutOfMemory do Result := msMemory;
   end;
-  if ws <> nil then FreeMem(ws);
+  PtaWorkspaceFree(ws);
 end;
 
 end.

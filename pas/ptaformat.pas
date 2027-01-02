@@ -453,7 +453,7 @@ destructor TCodeRun.Destroy;
 var i: Integer;
 begin
   for i := 0 to High(ws) do
-    if ws[i] <> nil then FreeMem(ws[i]);
+    PtaWorkspaceFree(ws[i]);
   inherited Destroy;
 end;
 

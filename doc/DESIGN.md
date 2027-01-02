@@ -233,6 +233,9 @@ It writes the
 same container with source 0 and no extension. No exception leaves an
 export. Memory: the workspaces (`PtaModelSegMemory`, one per thread) and the
 output buffers are taken before the threads start, so a job takes no memory;
+the workspaces come from the system itself (`PtaWorkspaceNew`: `mmap`,
+`VirtualAlloc`) and return to it when freed, not from FreePascal's heap, which
+could keep one mapped and map the next beside it;
 a thread there is no room for is not started (`ptathread.RoomForThread`), and
 the call goes on with fewer. `ptareserve` (from PJA, installed over the
 memory manager by the library and the command) serves a small block the

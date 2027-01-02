@@ -1,0 +1,4 @@
+# line ends as committed on every system, and the vectors untouched: Git on
+# Windows took a small one for text and changed its bytes
+* text=auto eol=lf
+pas/tests/vectors/** binary

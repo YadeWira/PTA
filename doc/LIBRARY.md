@@ -18,7 +18,8 @@ some address space is set aside so that the failure can be raised, and a
 thread is only started when there is room for it (fewer threads, same
 bytes). This was checked with memory limits on Linux x86-64 (`test_lib.c`)
 and, before the textures were cut
-into segments, Windows 10 x64 (a job's memory limit). What cannot be ruled out: the
+into segments, Windows 10 x64 (a job's memory limit). CI runs
+`low_memory_win.c` (small textures) on Windows x64 and x86. What cannot be ruled out: the
 host's own threads taking the last memory between a check and the runtime's
 use of it.
 

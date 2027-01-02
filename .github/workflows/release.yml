@@ -126,7 +126,7 @@ jobs:
         run: |
           gh release view "$TAG" > /dev/null 2>&1 \
             || gh release create "$TAG" --verify-tag --title "PTA ${TAG#v}" \
-                 --notes "PTA ${TAG#v}. The formats are not frozen before 0.9.0: every later release reads what this one writes, but a file a later release writes may not open in this one (doc/STABILITY.md). No 7-Zip or zpaq-std plugin yet."
+                 --notes "PTA ${TAG#v}. The formats are not frozen before 0.9.0: every later release reads what this one writes, but a file a later release writes may not open in this one (doc/STABILITY.md). No 7-Zip or zpaq-std plugin yet. The Linux builds need glibc 2.34 or later."
           gh release upload "$TAG" dist/* --clobber
           mkdir all
           gh release download "$TAG" --dir all --pattern 'pta-*'
